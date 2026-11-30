@@ -6,6 +6,8 @@ await rm(join(root,'dist'),{recursive:true,force:true});await mkdir(join(root,'d
 const download=await latestDownloads();
 const html=new HTMLRewriter().on('a[data-mac-download]',{element(element){element.setAttribute('href',download.mac);}}).on('a[data-linux-download]',{element(element){element.setAttribute('href',download.linux);}}).transform(new Response(await readFile(join(root,'index.html'),'utf8')));
 await writeFile(join(root,'dist/index.html'),await html.text());await cp(join(root,'assets'),join(root,'dist/assets'),{recursive:true});
+// Link previews (iMessage, Slack, Discord, search) ask the site root for these icons.
+for(const icon of ['favicon.ico','apple-touch-icon.png'])await cp(join(root,'assets',icon),join(root,'dist',icon));
 // Zo reads Draft's name and sign-in callback from this document; its URL is Draft's OAuth client ID.
 await cp(join(root,'oauth'),join(root,'dist/oauth'),{recursive:true});
 // The page's player (headline, glass cursor, pause and replay) and the walkthrough: the real app in a frame.
