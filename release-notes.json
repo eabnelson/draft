@@ -1,5 +1,12 @@
 [
   {
+    "title": "Copy Zo workspace setup instructions from Sync settings"
+  },
+  {
+    "title": "Zo sync resumes interrupted uploads and sign-in refreshes",
+    "details": "Draft can finish an image upload after a restart and recover a rotated sign-in credential after a lost response."
+  },
+  {
     "title": "Drafts in Zo are in folders with brief, descriptive names",
     "details": "Zo folders are \"<brief name> (<first 8 of id>).draft\". The connected model writes the 2–5 word name once a draft settles (ZoSync.nameDrafts, briefName in desktop/writing.ts); it's stored in <id>.draft/name.json, synced, and rewritten only after a large change in length (renameDue). Without a model, folders use the title. Sync still keys files by draft ID; older <id>.draft folders are renamed on the next full check, and files a draft has in another folder are moved into its own (ZoSync.gather)."
   },

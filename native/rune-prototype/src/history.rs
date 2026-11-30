@@ -42,7 +42,7 @@ fn change(before: &TextEdit, after: &TextEdit) -> Change {
 }
 fn stack(edit: &TextEdit, undo: bool) -> Vec<Change> {
     let mut cursor = edit.clone();
-    cursor.preedit = None;
+    cursor.cancel_composition();
     let mut steps = Vec::new();
     for _ in 0..128 {
         let before = cursor.clone();

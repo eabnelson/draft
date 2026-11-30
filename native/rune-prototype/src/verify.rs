@@ -152,15 +152,16 @@ fn settings_sidebar_toggle() {
 fn link_editing() {
     let mut rt = keyboard::app().headless_runtime((780.0, 560.0), rune::Env::new(false, 1.0));
     rt.frame(0.0);
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
         s.preferences = false;
-        s.source = false;
+        s.set_source(false);
         s.focus(0);
         let edit = &mut s.docs[s.selected].versions[0].edit;
         *edit = TextEdit::new("A linked phrase.");
         edit.anchor = 2;
         edit.focus = 8;
         edit.focused = true;
+        s.edited(s.selected, 0, tx);
         s.context = Some([400.0, 200.0]);
     });
     rt.frame(0.05);
@@ -240,20 +241,30 @@ fn inline_media() {
     rt.frame(0.0);
     let di = rt.state.selected;
     let id = rt.state.docs[di].id().to_owned();
-    let src = rt
-        .state
-        .host
-        .media(&id, include_bytes!("../../icons/icon.png"))
-        .unwrap();
-    let marker = format!("![Example]({src})");
     rt.update(|s, tx| {
-        s.source = false;
+        s.set_source(false);
         s.preferences = false;
+        s.docs[di].versions[0].edit = TextEdit::new("Before image.\n\n");
         s.focus(0);
-        s.docs[di].versions[0].edit =
-            TextEdit::new(format!("Before image.\n\n{marker}\n\nAfter image."));
         s.edited(di, 0, tx);
     });
+    rt.frame(0.016);
+    let image =
+        rune::ClipboardImage::from_png(include_bytes!("../../icons/icon.png").to_vec()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    until(&mut rt, |s| !s.docs[di].versions[0].media.is_empty());
+    key(&mut rt, Key::Text("After image.".into()));
+    let src = rt.state.docs[di].versions[0].media[0].src.clone();
+    let marker = format!("![Example]({src})");
+    rt.update(|s, _| {
+        s.set_source(true);
+        let edit = &mut s.docs[di].versions[0].edit;
+        let start = edit.text.find("Pasted image").unwrap();
+        edit.anchor = start;
+        edit.focus = start + "Pasted image".len();
+    });
+    key(&mut rt, Key::Text("Example".into()));
+    rt.update(|s, _| s.set_source(false));
     let path = rt.state.image_path(&id, &src);
     rt.state.images.get(&path).unwrap().wait().unwrap();
     for _ in 0..10 {
@@ -279,7 +290,7 @@ fn inline_media() {
         image.rect[1] + image.rect[3] < editor.rect[1] + editor.rect[3],
         "writing continues after the image"
     );
-    rt.update(|s, _| attachments::open(s, di, 0, &src, "", &marker));
+    click(&mut rt, &image_key);
     rt.frame(0.05);
     assert!(rt.find("crop-save").is_some());
     rt.update(|s, tx| {
@@ -304,8 +315,28 @@ fn inline_media() {
             .text
             .contains("draft-crop:instagram-carousel")
     );
-    rt.update(|s, _| s.docs[di].versions[0].edit.undo());
-    assert!(rt.state.docs[di].versions[0].edit.text.contains(&marker));
+    rt.update(|s, tx| {
+        s.docs[di].versions[0].edit.undo();
+        s.edited(di, 0, tx);
+        s.flush(tx).unwrap();
+    });
+    let reopened = State::load();
+    let version = &reopened
+        .docs
+        .iter()
+        .find(|d| d.id() == id)
+        .unwrap()
+        .versions[0];
+    assert_eq!(
+        version.edit.text,
+        format!("Before image.\n\n{marker}\n\nAfter image.")
+    );
+    assert!(
+        version
+            .edit
+            .pills()
+            .any(|(range, _)| version.edit.text[range] == marker)
+    );
     println!(
         "PASS inline media geometry, native crop controls, exact social output size, remembered original, and atomic undo"
     );
@@ -431,7 +462,9 @@ fn caret_blink() {
     );
     rt.update(|s, _| {
         let vi = s.active_version();
-        s.docs[s.selected].versions[vi].edit.preedit = Some(("あ".into(), None));
+        s.docs[s.selected].versions[vi]
+            .edit
+            .ime(&rune::Ime::Preedit("あ".into(), None, vec![]));
     });
     rt.frame(0.51);
     rt.frame(0.51);
@@ -789,7 +822,7 @@ fn shortcut_parity() {
         rt.state.docs[rt.state.selected].versions[0].edit.text, "underline café 👩🏽‍💻",
         "underline toggles without leaving HTML wrappers"
     );
-    rt.ime(rune::Ime::Preedit("にほん".into(), Some((0, 9))));
+    rt.ime(rune::Ime::Preedit("にほん".into(), Some((0, 9)), vec![]));
     rt.frame(0.016);
     let count = rt.state.docs[rt.state.selected].versions.len();
     command(&mut rt, 't', false);
@@ -1086,9 +1119,9 @@ fn sidebar_context() {
         "archive includes an image paste that was still pending"
     );
     assert!(
-        media_paths(&writing)
+        attachments::records(&writing)
             .iter()
-            .all(|src| archived.join(src).is_file())
+            .all(|image| archived.join(&image.src).is_file())
     );
     assert!(
         !rt.state.docs.is_empty(),
@@ -1527,6 +1560,7 @@ fn sync_page() {
     );
     let (status, page) = show(&mut rt, json!({"state":"off"}));
     assert!(status.starts_with("Sync is off."), "{status}");
+    assert!(page.contains("Copy setup prompt"), "{page}");
     assert!(
         page.contains("Sign in to Zo") && !page.contains("Stop syncing"),
         "{page}"
@@ -1694,7 +1728,7 @@ fn interactions() {
     println!("PASS keyboard editing, plain Return, and independent version undo");
 
     let before = rt.state.docs[di].versions[1].edit.text.clone();
-    rt.ime(rune::Ime::Preedit("にほん".into(), Some((0, 9))));
+    rt.ime(rune::Ime::Preedit("にほん".into(), Some((0, 9)), vec![]));
     rt.frame(0.016);
     assert_eq!(
         rt.state.docs[di].versions[1].edit.text, before,
@@ -1883,7 +1917,7 @@ fn interactions() {
             .contains("![Pasted image](media/")
     });
     let with_image = rt.state.docs[di].versions[1].edit.text.clone();
-    let src = media_paths(&with_image).pop().unwrap();
+    let src = attachments::records(&with_image).pop().unwrap().src;
     let path = rt.state.image_path(rt.state.docs[di].id(), &src);
     assert!(path.is_file());
     rt.state.images.get(&path).unwrap().wait().unwrap();

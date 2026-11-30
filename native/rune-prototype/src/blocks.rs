@@ -72,7 +72,7 @@ pub fn current(edit: &TextEdit) -> Style {
 
 /// Give every selected line `style`. When they all have it already, return them to text.
 pub fn apply(edit: &mut TextEdit, style: Style) {
-    if edit.preedit.is_some() {
+    if edit.preedit().is_some() {
         return;
     }
     let (from, to) = edit.range();
@@ -149,7 +149,7 @@ const INDENT: &str = "    ";
 /// indent; elsewhere Tab inserts spaces at the caret. Shift+Tab outdents. Tab never leaves the
 /// editor for the sidebar.
 pub fn tab(edit: &mut TextEdit, outdent: bool) {
-    if edit.preedit.is_some() {
+    if edit.preedit().is_some() {
         return;
     }
     let (from, to) = edit.range();

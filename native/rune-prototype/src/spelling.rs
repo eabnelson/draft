@@ -89,7 +89,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) {
     }
     let vi = s.active_version();
     let v = &s.docs[s.selected].versions[vi];
-    if v.edit.preedit.is_some() || v.edit.text.len() > 200000 {
+    if v.edit.preedit().is_some() || v.edit.text.len() > 200000 {
         return;
     }
     let id = v.id.clone();

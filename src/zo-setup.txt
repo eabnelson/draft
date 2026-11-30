@@ -1,0 +1,16 @@
+Prepare /workspace/Draft for my Draft writing app using your Zo tools.
+
+1. Use the connected workspace. If you have access to several, ask me which one to use. Create /workspace/Draft if needed and record its folder ID.
+2. Create a service account named Draft. Ask before reusing an existing account or changing its grants. Draft uses browser sign-in. Do not issue a client secret.
+3. Publish or reuse a matching custom policy for Draft's workspace checks. Use this Cedar template with template_ids ["draft_workspace_checks"]:
+
+@id("draft_workspace_checks")
+permit(principal in ?principal, action in [
+  Zo::Action::"zo.kb.list@v1",
+  Zo::Action::"zo.folder.create@v1",
+  Zo::Action::"zo.file.create@v1",
+  Zo::Action::"zo.file.prepare_create@v1"
+], resource in ?resource) when { resource is Zo::Workspace };
+
+4. Grant that policy to the Draft service account at workspace scope. On the folder ID from step 1, grant policy_zo_knowledge_view, policy_zo_knowledge_edit, and policy_zo_knowledge_create. Check both grants. If you lack authority to publish the policy or grant it, report which step needs a workspace administrator. Do not broaden the workspace grant.
+5. Tell me the workspace name and folder path. I will sign in through Draft, select the Draft service account on Zo's consent page, and choose /workspace/Draft.

@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Cloud,CloudAlert,LoaderCircle,RefreshCw,Unplug,Check,CircleAlert,ArrowUpRight,FileUp,Folder,FolderPlus,ChevronRight,Copy} from 'lucide-react';
+import setupPrompt from './zo-setup.txt?raw';
 import {Button} from './components/ui/button';
 import {api,openLink} from './client';
 import type {SyncStatus,FolderList} from '../desktop/zo-sync';
@@ -49,16 +50,7 @@ function line(status:SyncStatus){
 
 // Optional workspace setup. The browser issues credentials separately from these grants.
 export const SETUP_FOLDER='/workspace/Draft';
-export const SETUP_PROMPT=`Prepare my Zo workspace for Draft, my Mac writing app. Use your Zo tools. Draft signs in through the browser; do not create or return a client secret.
-
-1. Workspace: use the Zo workspace you're connected to. If there's more than one, ask me which to use before doing anything.
-2. Folder: use ${SETUP_FOLDER}. Create it if it doesn't exist (zo.folder.create with parent_path "/workspace" and name "Draft"). Note its folder ID.
-3. Service account: create one named "Draft" with the description "Draft (Mac app) keeps my drafts in sync with ${SETUP_FOLDER}." If one named Draft already exists, ask me before reusing it or changing its grants.
-4. Access: give the service account two grants.
-   - role_zo_builder at the workspace scope, so it can create files.
-   - policy_zo_knowledge_all at the scope of the folder from step 2, so it can update the files in it.
-   Do not grant workspace Full access. If folder access cannot be granted, stop and explain what is missing.
-5. Tell me the workspace name and folder path. I will return to Draft, choose Connect to Zo, and select the Draft service account on Zo's consent page.`;
+export const SETUP_PROMPT=setupPrompt.trim();
 
 // Tokens stay in the desktop host and Keychain; the window only starts sign-in and reads status.
 function Connect({onConnected,onCancel,signingIn=false}:{onConnected:(status:SyncStatus)=>void;onCancel?:()=>void;signingIn?:boolean}){
@@ -135,7 +127,7 @@ function WorkspacePicker({onChosen}:{onChosen:(status:SyncStatus)=>void}){
 
 // Browse the workspace and pick the folder your drafts are saved in, or make a new one.
 function FolderPicker({workspace,current,onChosen,onCancel}:{workspace?:string;current?:string;onChosen:(status:SyncStatus)=>void;onCancel?:()=>void}){
-  const start=current?current.split('/').slice(0,-1).join('/')||null:null;
+  const start=current??SETUP_FOLDER;
   const [path,setPath]=useState<string|null>(start),[list,setList]=useState<FolderList>(),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const [naming,setNaming]=useState(false),[name,setName]=useState('Draft'),[busy,setBusy]=useState(false);
   useEffect(()=>{
@@ -172,7 +164,7 @@ function FolderPicker({workspace,current,onChosen,onCancel}:{workspace?:string;c
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>setNaming(false)}>Cancel</Button>
     </form>:<Button type="button" variant="ghost" size="sm" className="zo-folder-add" disabled={busy||loading} onClick={()=>{setName('Draft');setNaming(true);}}><FolderPlus size={13}/>New folder</Button>)}
     <div className="settings-actions zo-folder-choose">
-      <Button size="sm" disabled={busy||!path} onClick={()=>void choose()}>{busy&&!naming?<LoaderCircle size={13} className="spin"/>:<Check size={13}/>}{path?`Sync with ${parts.at(-1)}`:'Open a folder'}</Button>
+      <Button size="sm" disabled={busy||!path||loading||list?.path!==path} onClick={()=>void choose()}>{busy&&!naming?<LoaderCircle size={13} className="spin"/>:<Check size={13}/>}{path?`Sync with ${parts.at(-1)}`:'Open a folder'}</Button>
       {onCancel&&<Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>}
     </div>
     {path&&<p className="settings-detail zo-sync-note">Your drafts sync with <code>{path}</code>. Drafts already in it come to this Mac.{current&&current!==path?' Your old folder keeps its copy.':''}</p>}

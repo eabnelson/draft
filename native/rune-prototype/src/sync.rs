@@ -55,7 +55,7 @@ pub fn poll(s: &mut State) {
                     d.revision == d.saved
                         && d.queued.is_none()
                         && !d.pending_action
-                        && d.versions.iter().all(|v| v.edit.preedit.is_none())
+                        && d.versions.iter().all(|v| v.edit.preedit().is_none())
                 })
         })
         .cloned()
@@ -142,7 +142,10 @@ pub fn saved(s: &mut State, id: &str, revision: u64, result: Result<Value, Strin
             let seq = value["seq"].as_u64().unwrap_or(s.docs[di].seen);
             if value["draft"].is_object()
                 && s.docs[di].revision == revision
-                && s.docs[di].versions.iter().all(|v| v.edit.preedit.is_none())
+                && s.docs[di]
+                    .versions
+                    .iter()
+                    .all(|v| v.edit.preedit().is_none())
             {
                 let drafts = s
                     .docs

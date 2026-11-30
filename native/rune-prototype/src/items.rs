@@ -254,7 +254,7 @@ pub(super) fn menu(s: &State, surface: El, p: design::Palette) -> El {
                                     mode: Mode::Rename(edit),
                                     ..
                                 }) = &s.item_menu
-                                    && edit.preedit.is_some()
+                                    && edit.preedit().is_some()
                                 {
                                     return false;
                                 }
@@ -480,7 +480,7 @@ pub(super) fn finish(
             || s.docs[s.selected]
                 .versions
                 .iter()
-                .any(|v| v.edit.focused && v.edit.preedit.is_some())
+                .any(|v| v.edit.focused && v.edit.preedit().is_some())
         {
             result.focus = None;
         }
@@ -506,14 +506,12 @@ pub(super) fn finish(
                 // composition and undo in every version that still exists.
                 old.remove(&id).unwrap_or_else(|| {
                     let text = v["text"].as_str().unwrap();
-                    Version {
+                    Version::new(
                         id,
-                        number: v["number"].as_u64().unwrap(),
-                        edit: TextEdit::new(text),
-                        spans: styled(text),
-                        hidden: design::concealed(text),
-                        media: media_paths(text),
-                    }
+                        v["number"].as_u64().unwrap(),
+                        TextEdit::new(text),
+                        s.source,
+                    )
                 })
             })
             .collect();

@@ -68,13 +68,13 @@ export class ZoAuth{
     return url.toString();
   }
   private async exchange(fields:Record<string,string>,signal?:AbortSignal){
-    // Only bounded retries: Zo recovers a lost refresh response for 30 seconds.
+    // Retry transient failures once per call. A later sync can resume a lost rotation.
     for(let attempt=0;;attempt++){
       let response:Response|undefined;
       try{response=await this.fetch(`${this.config.authOrigin}/zo-system-api/oauth/token`,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:ZO_CLIENT_ID,resource:this.resource,...fields}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(7000)]):AbortSignal.timeout(7000)});}catch(error){if(signal?.aborted)throw error;}
       const body=await response?.json().catch(()=>null);
       if(response?.ok&&typeof body?.access_token==='string'&&typeof body?.refresh_token==='string'&&typeof body?.expires_in==='number'&&body.expires_in>0)return body as {access_token:string;refresh_token:string;expires_in:number};
-      if(response&&[400,401].includes(response.status))throw new SignInNeeded('Your Zo sign-in ended. Connect to Zo again.');
+      if(response&&[400,401].includes(response.status)&&body?.error!=='temporarily_unavailable'&&body?.error!=='server_error')throw new SignInNeeded('Your Zo sign-in ended. Connect to Zo again.');
       if(attempt>=1)throw Error('Zo is unavailable. Try connecting again in a moment.');
     }
   }
@@ -83,15 +83,13 @@ export class ZoAuth{
     this.refreshing??=this.lock(async()=>{
       const saved=await readJSON<{clientId?:string;refreshUncertain?:boolean}>(this.path).catch(()=>null);
       if(saved&&saved.clientId!==ZO_CLIENT_ID)throw new SignInNeeded('Draft signs in to Zo a new way. Connect to Zo again.');
-      if(saved?.refreshUncertain)throw new SignInNeeded('A Zo refresh was interrupted. Connect to Zo again.');
       const refresh=await this.secrets.get(this.key);if(!refresh)throw new SignInNeeded('Connect to Zo again.');
-      // If this process stops after Zo rotates but before Keychain is updated, never replay
-      // that token on a later launch outside Zo's bounded recovery window.
-      await atomicWrite(this.path,JSON.stringify({clientId:ZO_CLIENT_ID,refreshUncertain:true})+'\n');
+      // Read the latest keychain value under the lock, including after a crash.
+      // Zo returns the same successor while it is unused.
       const generation=this.generation,result=await this.exchange({grant_type:'refresh_token',refresh_token:refresh});
       if(generation!==this.generation)throw new SignInNeeded('Connection changed. Try again.');
       await this.secrets.set(this.key,result.refresh_token);
-      await atomicWrite(this.path,JSON.stringify({clientId:ZO_CLIENT_ID})+'\n');
+      if(saved?.refreshUncertain)await atomicWrite(this.path,JSON.stringify({clientId:ZO_CLIENT_ID})+'\n');
       this.access={token:result.access_token,expires:Date.now()+result.expires_in*1000};return result.access_token;
     }).finally(()=>{this.refreshing=undefined;});
     return this.refreshing;

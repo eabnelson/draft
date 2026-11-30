@@ -124,10 +124,11 @@
       "id": "zo-sync",
       "title": "Sync with Zo",
       "description": "Sync drafts with Zo after writing, in folders with brief names your connected model writes, check a small shared index on app activity, and reduce background checks while idle. Concurrent writing, offline edits and recoverable deletes are preserved.",
-      "updatedAt": "2026-11-20T16:30:00Z",
+      "updatedAt": "2026-11-30T16:54:48Z",
       "origin": "official",
       "state": "active",
       "code": [
+        "src/zo-setup.txt",
         "desktop/zo-sync.ts",
         "native/rune-prototype/src/sync.rs",
         "native/rune-prototype/src/settings.rs",

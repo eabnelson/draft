@@ -56,7 +56,7 @@ pub fn load(s: &mut State) {
     }
     s.follow_theme = saved.appearance == "system";
     s.dark = saved.appearance == "dark";
-    s.source = saved.source;
+    s.set_source(saved.source);
     s.writing.enabled = saved.ai;
     s.sidebar = saved.sidebar;
     s.expanded = saved.expanded;

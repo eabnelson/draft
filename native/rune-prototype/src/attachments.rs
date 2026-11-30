@@ -71,6 +71,9 @@ pub struct Record {
     pub title: String,
 }
 pub fn records(source: &str) -> Vec<Record> {
+    if !source.contains("![") {
+        return Vec::new();
+    }
     Parser::new(source)
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
@@ -92,6 +95,33 @@ fn safe(src: &str) -> bool {
             && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
     })
 }
+impl Record {
+    // Rune pills occupy a single line. Multiline Markdown keeps its remaining
+    // source bytes in the editor and conceals them below the image.
+    fn pill_range(&self, text: &str) -> std::ops::Range<usize> {
+        let marker = &text[self.range.clone()];
+        self.range.start..self.range.start + marker.find('\n').unwrap_or(marker.len())
+    }
+}
+pub fn mark_images(edit: &mut TextEdit, media: &[Record], source: bool) {
+    let mut marks: Vec<_> = edit
+        .marks()
+        .iter()
+        .filter(|m| !matches!(m.mark, rune::Mark::Pill(_)))
+        .cloned()
+        .collect();
+    if !source {
+        for record in media {
+            marks.push(rune::MarkRange::new(
+                record.pill_range(&edit.text),
+                rune::Mark::Pill(record.src.clone()),
+            ));
+        }
+    }
+    if marks != edit.marks() {
+        edit.set_marks(marks);
+    }
+}
 pub fn inline(
     s: &State,
     di: usize,
@@ -105,26 +135,28 @@ pub fn inline(
     let key = format!("editor-wrap-{}", v.id);
     let mut overlays = Vec::new();
     if !s.source {
-        for record in records(&v.edit.text) {
+        let mut slots = HashMap::new();
+        for record in &v.media {
             let image = s.images.get(&s.image_path(s.docs[di].id(), &record.src));
             let ratio = image
                 .and_then(Image::size)
                 .map_or(1.5, |[w, h]| w as f32 / h.max(1) as f32);
             let height = (width / ratio).clamp(60.0, 500.0);
             let anchor = format!("inline-{}-{}", v.id, record.range.start);
-            spans.push(Span::new(record.range.start, record.range.end).size(0.0));
-            spans.push(
-                Span::new(record.range.start, record.range.start + 1)
-                    .size(0.0)
-                    .attachment(width, height),
+            // Rune reserves the image in the same editable paragraph. Draft's focusable
+            // crop button draws the fitted pixels at the range's layout coordinates.
+            slots.insert(
+                record.src.clone(),
+                rune::InlineImage::new(s.image_slot.clone(), width, height, 0.0),
             );
+            let range = record.pill_range(&v.edit.text);
+            if range.end < record.range.end {
+                spans.push(Span::new(range.end, record.range.end).size(0.0));
+            }
             editor = editor.text_highlight(
-                rune::TextHighlight::new(
-                    record.range.start..record.range.start + 1,
-                    Color::TRANSPARENT,
-                )
-                .pad(0.0)
-                .key(&anchor),
+                rune::TextHighlight::new(range, Color::TRANSPARENT)
+                    .pad(0.0)
+                    .key(&anchor),
             );
             if let (Some([x, y, _, _]), Some([ox, oy, _, _])) =
                 (cx.layout(&anchor), cx.layout(&key))
@@ -148,6 +180,7 @@ pub fn inline(
                 overlays.push(surface);
             }
         }
+        editor = editor.pill_inline_image(move |src| slots.get(src).cloned());
     }
     editor = editor.spans(spans);
     let mut wrapper = el().key(key).w_full().child(editor);
@@ -419,12 +452,13 @@ pub fn key(s: &mut State, di: usize, vi: usize, key: &KeyEvent, tx: &mut Tx) -> 
     if s.source || key.mods.cmd || key.mods.ctrl || key.mods.alt {
         return false;
     }
-    let edit = &mut s.docs[di].versions[vi].edit;
+    let version = &mut s.docs[di].versions[vi];
+    let edit = &mut version.edit;
     if edit.anchor != edit.focus {
         return false;
     }
     let at = edit.focus;
-    let record = records(&edit.text).into_iter().find(|r| match key.key {
+    let record = version.media.iter().find(|r| match key.key {
         Key::Left | Key::Backspace => r.range.start < at && at <= r.range.end,
         Key::Right | Key::Delete => r.range.start <= at && at < r.range.end,
         _ => false,

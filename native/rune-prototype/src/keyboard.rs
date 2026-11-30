@@ -58,7 +58,7 @@ fn composing(s: &State) -> bool {
     s.docs
         .iter()
         .flat_map(|d| &d.versions)
-        .any(|v| v.edit.focused && v.edit.preedit.is_some())
+        .any(|v| v.edit.focused && v.edit.preedit().is_some())
 }
 fn clear_menus(s: &mut State) {
     s.context = None;
@@ -205,14 +205,12 @@ pub fn accept_new(s: &mut State, result: Result<Library, String>, tx: &mut Tx) {
             .iter()
             .map(|v| {
                 let value = v["text"].as_str().unwrap();
-                Version {
-                    id: v["id"].as_str().unwrap().into(),
-                    number: v["number"].as_u64().unwrap(),
-                    edit: TextEdit::new(value),
-                    spans: styled(value),
-                    hidden: design::concealed(value),
-                    media: media_paths(value),
-                }
+                Version::new(
+                    v["id"].as_str().unwrap().into(),
+                    v["number"].as_u64().unwrap(),
+                    TextEdit::new(value),
+                    s.source,
+                )
             })
             .collect();
         s.docs.push(Document {

@@ -53,7 +53,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) {
     let source = design::prose(&d.versions.last().unwrap().edit.text);
     if source.len() > 90000
         || d.pending_action
-        || d.versions.iter().any(|v| v.edit.preedit.is_some())
+        || d.versions.iter().any(|v| v.edit.preedit().is_some())
     {
         return;
     }

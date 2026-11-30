@@ -13,9 +13,10 @@ class MemorySecrets implements Secrets{
   async set(key:string,value:string){this.values.set(key,value);}
   async delete(key:string){this.values.delete(key);}
 }
-async function fixture(run:(f:{root:string;secrets:MemorySecrets;auth:ZoAuth;sync:ZoSync;origin:string;login:()=>Promise<URL>;get:()=>{refreshes:number;revoked:boolean;revokedBy:string;headers:string[]};failRefresh:()=>void;expire:()=>void})=>Promise<void>){
+async function fixture(run:(f:{root:string;secrets:MemorySecrets;auth:ZoAuth;sync:ZoSync;origin:string;login:()=>Promise<URL>;get:()=>{refreshes:number;revoked:boolean;revokedBy:string;headers:string[]};loseRefreshResponses:()=>void;expire:()=>void})=>Promise<void>){
   const root=await mkdtemp(join(tmpdir(),'draft-oauth-')),secrets=new MemorySecrets();
-  let refreshes=0,revoked=false,revokedBy='',short=false,fail=false,challenge='',redirect='',serial=0;const headers:string[]=[];
+  let refreshes=0,revoked=false,revokedBy='',short=false,lostResponses=0,challenge='',redirect='',serial=0;const headers:string[]=[];
+  let previous='',successor='';
   const server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(request){
     const url=new URL(request.url);
     if(url.pathname.endsWith('/oauth/token')){
@@ -24,8 +25,15 @@ async function fixture(run:(f:{root:string;secrets:MemorySecrets;auth:ZoAuth;syn
       if(form.get('grant_type')==='authorization_code'){
         expect(form.get('code')).toBe('once');expect(form.get('redirect_uri')).toBe(redirect);
         expect(createHash('sha256').update(form.get('code_verifier')!).digest('base64url')).toBe(challenge);
-      }else{expect(form.get('grant_type')).toBe('refresh_token');refreshes++;if(fail)return Response.json({error:'temporarily_unavailable'},{status:503});}
-      return Response.json({access_token:`access-${++serial}`,refresh_token:`refresh-${serial}`,expires_in:short?1:300});
+        successor=`refresh-${++serial}`;previous='';
+      }else{
+        expect(form.get('grant_type')).toBe('refresh_token');refreshes++;
+        const supplied=form.get('refresh_token');
+        if(supplied===successor){previous=successor;successor=`refresh-${++serial}`;}
+        else if(supplied!==previous)return Response.json({error:'invalid_grant'},{status:400});
+        if(lostResponses>0){lostResponses--;return Response.json({error:'temporarily_unavailable'},{status:503});}
+      }
+      return Response.json({access_token:`access-${serial}`,refresh_token:successor,expires_in:short?1:300});
     }
     if(url.pathname.endsWith('/oauth/revoke')){revoked=true;revokedBy=new URLSearchParams(await request.text()).get('client_id')??'';return new Response(null,{status:200});}
     if(url.pathname.endsWith('/session'))return Response.json({workspaces:[{workspace_id:'wsp_a',name:'Studio',subject:{type:'service_account',id:'draft'}},{workspace_id:'wsp_b',name:'Personal',subject:{type:'user',id:'me'}}]});
@@ -39,7 +47,7 @@ async function fixture(run:(f:{root:string;secrets:MemorySecrets;auth:ZoAuth;syn
     let url!:URL;await sync.signIn(async value=>{url=new URL(value);});
     challenge=url.searchParams.get('code_challenge')!;redirect=url.searchParams.get('redirect_uri')!;return url;
   }
-  try{await run({root,secrets,auth,sync,origin,login,get:()=>({refreshes,revoked,revokedBy,headers}),failRefresh:()=>{fail=true;},expire:()=>{short=true;}});}
+  try{await run({root,secrets,auth,sync,origin,login,get:()=>({refreshes,revoked,revokedBy,headers}),loseRefreshResponses:()=>{lostResponses=2;},expire:()=>{short=true;}});}
   finally{auth.cancel();await sync.disconnect().catch(()=>{});server.stop(true);await rm(root,{recursive:true,force:true});}
 }
 function callback(url:URL,issuer:string,fields:Record<string,string>={}){
@@ -77,7 +85,7 @@ test('denied consent leaves drafts untouched and lets the person try again',()=>
   const again=await f.login();expect((await fetch(callback(again,f.origin))).ok).toBe(true);
 }));
 
-test('concurrent refreshes share a rotation and an interrupted rotation cannot replay later',()=>fixture(async f=>{
+test('concurrent refreshes share a rotation and a new host recovers the same unused successor after both responses are lost',()=>fixture(async f=>{
   f.expire();
   const auth=f.auth;
   const url=await f.login();await fetch(callback(url,f.origin));
@@ -85,10 +93,15 @@ test('concurrent refreshes share a rotation and an interrupted rotation cannot r
   await auth.initialize();
   expect(await Promise.all([auth.token(),auth.token(),auth.token()])).toEqual(['access-2','access-2','access-2']);
   expect(f.get().refreshes).toBe(1);
-  auth.invalidate();f.failRefresh();
+  auth.invalidate();f.loseRefreshResponses();
   await expect(auth.token()).rejects.toThrow('unavailable');expect(f.get().refreshes).toBe(3);
   const again=new ZoAuth(f.root,f.secrets,'test',{authOrigin:f.origin,apiOrigin:f.origin},fetch);await again.initialize();
-  await expect(again.token()).rejects.toBeInstanceOf(SignInNeeded);expect(f.get().refreshes).toBe(3);
+  // A profile left by a previous Draft release can have this marker.
+  await writeFile(join(f.root,'zo-auth.json'),JSON.stringify({clientId:ZO_CLIENT_ID,refreshUncertain:true}));
+  expect(await again.token()).toBe('access-3');expect(f.get().refreshes).toBe(4);
+  expect(await f.secrets.get('test-oauth')).toBe('refresh-3');
+  again.invalidate();await f.secrets.set('test-oauth','revoked');
+  await expect(again.token()).rejects.toBeInstanceOf(SignInNeeded);
 }));
 
 test('a cancelled callback cannot restore a disconnected connection',()=>fixture(async f=>{

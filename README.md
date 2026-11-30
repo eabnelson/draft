@@ -47,7 +47,7 @@ The native Mac app keeps its data in `~/Library/Application Support/Draft Native
 - `Documents/`: Draft 1 files. They are migrated into `Drafts/` once and left in place as a recovery copy.
 - `versions/`: the exact source and built application for official and personal versions.
 - `Workspaces/`: unfinished feature work shared with your local agent, kept until you finish iterating.
-- `zo-sync.json`: the connected Zo workspace, folder and what has already been saved there. `zo-auth.json` records the OAuth client and refresh recovery state; credentials stay in the Keychain.
+- `zo-sync.json`: the connected Zo workspace, folder and what has already been saved there. `zo-auth.json` records the OAuth client; credentials stay in the Keychain.
 - `state.json`: model choice, queued ideas, feature-update history, and active/previous version pointers.
 - `Exports/`: exported drafts, each a plain folder with every version as Markdown and text plus its media.
 
@@ -57,15 +57,15 @@ The update builder edits candidate source rather than live files. Its process is
 
 ## Sync with Zo
 
-**Settings → Sync → Connect to Zo** opens Zo in your browser. Approve the workspace you want and choose the **Draft** service account on the consent page. Back in Draft, choose the workspace, open a folder, then choose **Sync with …**. Nothing uploads until you choose a folder.
+**Settings → Sync → Sign in to Zo** opens Zo in your browser. Approve the workspace you want and choose the **Draft** service account on the consent page. Back in Draft, choose the workspace, enter the prepared folder path, then choose **Use this folder**. Nothing uploads until you choose a folder.
 
-For a new workspace, open **First time? Prepare your workspace → Copy setup prompt**. Give it to an AI agent connected to Zo. The agent:
+For a new workspace, choose **Copy setup prompt** in Sync settings. Give it to an AI agent connected to Zo. The agent:
 1. creates `/workspace/Draft`;
 2. creates a service account named **Draft**;
-3. grants it the Builder role, so it can add files, plus edit access to that one folder (`policy_zo_knowledge_all`, which Zo's app can't grant yet);
+3. grants the workspace checks for listing and creating files and folders, then grants Knowledge view, edit, and create on the Draft folder;
 4. tells you the workspace name and folder path, without creating a client secret.
 
-Return to Draft and choose **Connect to Zo**. Browser consent issues a credential for the identity you select; it does not grant folder access. Draft does not fall back to granting workspace Full access. Choosing your own identity instead gives Draft your current permissions in that workspace.
+Return to Draft and choose **Sign in to Zo**. Browser consent issues a credential for the identity you select; it does not grant folder access. Draft does not fall back to granting workspace Full access. Choosing your own identity instead gives Draft your current permissions in that workspace.
 
 Existing service-account `.env` credentials still work under **Use an existing service-account credential**. They retain the previous token-exchange behavior; browser sign-in is the default for new connections.
 

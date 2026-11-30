@@ -253,7 +253,7 @@ fn input_key(s: &mut State, di: usize, vi: usize, key: &KeyEvent, tx: &mut Tx) -
         return true;
     }
     s.active = vi;
-    if s.docs[di].versions[vi].edit.preedit.is_some() {
+    if s.docs[di].versions[vi].edit.preedit().is_some() {
         return false;
     }
     if attachments::key(s, di, vi, key, tx) {
@@ -1398,7 +1398,8 @@ pub(super) fn spec() -> AppSpec<State> {
                         v.edit=TextEdit::new("A paragraph with café, 日本語, and 👩🏽‍💻. Keep the cursor and the thought together.\n\n".repeat(250));
                         v.spans = styled(&v.edit.text);
                         v.hidden = design::concealed(&v.edit.text);
-                        v.media = media_paths(&v.edit.text);
+                        v.media = attachments::records(&v.edit.text);
+                        attachments::mark_images(&mut v.edit, &v.media, s.source);
                     }
                 }
             }),

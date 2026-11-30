@@ -812,22 +812,27 @@ export class ZoSync{
   }
   private async create(parent:string,name:string,bytes:Buffer,text:string|null,key:string):Promise<RemoteFile>{
     if(text!==null)return this.invoke<RemoteFile>('zo.file.create',{parent_path:parent,create_parent_folders:true,name,content:text,idempotency_key:key});
-    const prepared=await this.invoke<{upload_id:string;upload_url:string;upload_headers?:Record<string,string>}>('zo.file.prepare_create',{parent_path:parent,create_parent_folders:true,name,byte_length:bytes.length,idempotency_key:`${key}-prepare`});
-    await this.put(prepared,bytes);
-    return this.invoke<RemoteFile>('zo.file.create',{upload_id:prepared.upload_id,idempotency_key:key});
+    const upload_id=await this.uploadBytes('zo.file.prepare_create',{parent_path:parent,create_parent_folders:true,name,byte_length:bytes.length,idempotency_key:`${key}-prepare`},bytes);
+    return this.invoke<RemoteFile>('zo.file.create',{upload_id,idempotency_key:key});
   }
   private async replace(file:RemoteFile,bytes:Buffer,text:string|null,key:string):Promise<RemoteFile>{
     if(text!==null)return this.invoke<RemoteFile>('zo.file.update',{file_id:file.id,content:text,expected_revision:file.revision,idempotency_key:key});
-    const prepared=await this.invoke<{upload_id:string;upload_url:string;upload_headers?:Record<string,string>}>('zo.file.prepare_update',{file_id:file.id,byte_length:bytes.length,expected_revision:file.revision,idempotency_key:`${key}-prepare`});
-    await this.put(prepared,bytes);
-    return this.invoke<RemoteFile>('zo.file.update',{file_id:file.id,upload_id:prepared.upload_id,expected_revision:file.revision,idempotency_key:key});
+    const upload_id=await this.uploadBytes('zo.file.prepare_update',{file_id:file.id,byte_length:bytes.length,expected_revision:file.revision,idempotency_key:`${key}-prepare`},bytes);
+    return this.invoke<RemoteFile>('zo.file.update',{file_id:file.id,upload_id,expected_revision:file.revision,idempotency_key:key});
   }
-  private async put(prepared:{upload_url:string;upload_headers?:Record<string,string>},bytes:Buffer){
+  private async uploadBytes(action:'zo.file.prepare_create'|'zo.file.prepare_update',input:Record<string,unknown>,bytes:Buffer):Promise<string>{
+    const checksum='md5='+createHash('md5').update(bytes).digest('base64');
     for(let attempt=0;;attempt++){
+      // The same prepare key recovers bytes already received or issues a fresh session URL.
+      const prepared=await this.invoke<{upload_id:string;upload_url:string|null;upload_headers?:Record<string,string>}>(action,input);
+      if(prepared.upload_url===null)return prepared.upload_id;
       let response:Response|undefined;
-      try{response=await this.fetch(prepared.upload_url,{method:'PUT',headers:{'Content-Type':'application/octet-stream',...prepared.upload_headers},body:new Uint8Array(bytes),signal:AbortSignal.timeout(120_000)});}catch{}
-      if(response?.ok)return;
-      if(attempt>=3)throw new ZoError('upload_failed','The upload to Zo didn’t finish.',true);
+      try{
+        response=await this.fetch(prepared.upload_url,{method:'PUT',headers:{'Content-Type':'application/octet-stream',...prepared.upload_headers,'X-Goog-Hash':checksum},body:new Uint8Array(bytes),signal:AbortSignal.timeout(120_000)});
+      }catch{}
+      if(response?.ok)return prepared.upload_id;
+      const retryable=!response||[404,408,410,429].includes(response.status)||response.status>=500;
+      if(!retryable||attempt>=3)throw new ZoError('upload_failed','The upload to Zo didn’t finish.',retryable);
       await this.sleep(1000*2**attempt);
     }
   }

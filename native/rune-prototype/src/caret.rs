@@ -60,7 +60,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         focus: e.focus,
         length: e.text.len(),
         generation: s.generation,
-        composing: e.preedit.is_some(),
+        composing: e.preedit().is_some(),
     });
     let blink = position
         .as_ref()

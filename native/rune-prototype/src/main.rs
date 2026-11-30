@@ -108,7 +108,21 @@ struct Version {
     edit: TextEdit,
     spans: Vec<Span>,
     hidden: Vec<Span>,
-    media: Vec<String>,
+    media: Vec<attachments::Record>,
+}
+impl Version {
+    fn new(id: String, number: u64, mut edit: TextEdit, source: bool) -> Self {
+        let media = attachments::records(&edit.text);
+        attachments::mark_images(&mut edit, &media, source);
+        Self {
+            id,
+            number,
+            spans: styled(&edit.text),
+            hidden: design::concealed(&edit.text),
+            media,
+            edit,
+        }
+    }
 }
 struct Document {
     raw: Value,
@@ -251,6 +265,7 @@ struct State {
     cache: Option<ImageCache>,
     images: HashMap<PathBuf, Image>,
     ready_images: usize,
+    image_slot: rune::Pixels,
 }
 fn styled(source: &str) -> Vec<Span> {
     // Decorations never mutate stored Markdown or the editor's history.
@@ -271,20 +286,6 @@ fn styled(source: &str) -> Vec<Span> {
         }
     }
     spans
-}
-fn media_paths(source: &str) -> Vec<String> {
-    Parser::new(source)
-        .filter_map(|event| match event {
-            Event::Start(Tag::Image { dest_url, .. }) => {
-                let name = dest_url.strip_prefix("media/")?;
-                (name.len() < 80
-                    && !name.is_empty()
-                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
-                .then(|| dest_url.to_string())
-            }
-            _ => None,
-        })
-        .collect()
 }
 impl State {
     fn load() -> Self {
@@ -323,6 +324,7 @@ impl State {
             cache: None,
             images: HashMap::new(),
             ready_images: 0,
+            image_slot: rune::Pixels::new(),
         };
         s.install(library);
         session::load(&mut s);
@@ -362,14 +364,7 @@ impl State {
                             .histories
                             .get(&format!("{}/{}", raw["id"].as_str().unwrap(), id)),
                     );
-                    Version {
-                        id,
-                        number: v["number"].as_u64().unwrap(),
-                        edit,
-                        spans: styled(value),
-                        hidden: design::concealed(value),
-                        media: media_paths(value),
-                    }
+                    Version::new(id, v["number"].as_u64().unwrap(), edit, self.source)
                 })
                 .collect();
             self.docs.push(Document {
@@ -416,7 +411,7 @@ impl State {
                 d.versions[vi]
                     .media
                     .iter()
-                    .map(|src| self.image_path(d.id(), src))
+                    .map(|image| self.image_path(d.id(), &image.src))
             })
             .collect();
         if let Some(edit) = &self.attachment {
@@ -428,6 +423,14 @@ impl State {
                 self.images
                     .entry(path.clone())
                     .or_insert_with(|| cache.file(path, 400.0, 2.0));
+            }
+        }
+    }
+    fn set_source(&mut self, source: bool) {
+        self.source = source;
+        for doc in &mut self.docs {
+            for version in &mut doc.versions {
+                attachments::mark_images(&mut version.edit, &version.media, source);
             }
         }
     }
@@ -443,9 +446,11 @@ impl State {
         self.generation += 1;
         let d = &mut self.docs[doc];
         d.revision += 1;
-        d.versions[version].spans = styled(&d.versions[version].edit.text);
-        d.versions[version].hidden = design::concealed(&d.versions[version].edit.text);
-        d.versions[version].media = media_paths(&d.versions[version].edit.text);
+        let buffer = &mut d.versions[version];
+        buffer.media = attachments::records(&buffer.edit.text);
+        attachments::mark_images(&mut buffer.edit, &buffer.media, self.source);
+        buffer.spans = styled(&buffer.edit.text);
+        buffer.hidden = design::concealed(&buffer.edit.text);
         self.due = Some(Instant::now() + DEBOUNCE);
         self.notice = "Saving…".into();
         tx.wake_after(DEBOUNCE);
@@ -496,7 +501,7 @@ impl State {
     fn format_pair(&mut self, opening: &str, closing: &str, tx: &mut Tx) {
         let version = self.active_version();
         let edit = &mut self.docs[self.selected].versions[version].edit;
-        if edit.preedit.is_some() {
+        if edit.preedit().is_some() {
             return;
         }
         let (from, to) = edit.range();

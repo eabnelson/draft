@@ -44,6 +44,7 @@ pub struct Preferences {
     pub status: SyncStatus,
     pub issue: Option<String>,
     pub busy: bool,
+    setup_copied: bool,
     workspaces: Vec<Value>,
     pub(super) folder: TextEdit,
     jobs: Option<mpsc::Sender<Request>>,
@@ -58,6 +59,7 @@ impl Default for Preferences {
             },
             issue: None,
             busy: false,
+            setup_copied: false,
             workspaces: vec![],
             folder: TextEdit::new("/workspace/Draft"),
             jobs: None,
@@ -418,6 +420,14 @@ fn sync(s: &State, dark: bool, p: design::Palette) -> El {
             }))
         }
     }
+    if matches!(status.state.as_str(), "off" | "needs-credentials") {
+        body = body
+            .child(copy("First time connecting? Give the setup prompt to an agent in your Zo workspace, then sign in as the Draft service account.", p))
+            .child(button("sync-copy-setup", if s.settings.setup_copied { "Setup prompt copied" } else { "Copy setup prompt" }, p, |s, tx| {
+                tx.copy(include_str!("../../../src/zo-setup.txt").trim());
+                s.settings.setup_copied = true;
+            }));
+    }
     if status.state != "off" {
         body = body.child(button("sync-disconnect", "Stop syncing", p, |s, _| {
             s.settings.request("/sync/disconnect", json!({}))
@@ -559,7 +569,7 @@ pub fn page(s: &State, dark: bool, side: f32, p: design::Palette, cx: &Cx<State>
                 .child(appearance::choices(s, cx, (main_width.min(960.0) - padding * 2.0).max(1.0), dark, p));
         }
         1 => body = body.child(copy("Markdown formatting stays in your files. Show the formatting marks while you write, or keep them out of the way.", p))
-            .child(button("source", if s.source { "Hide Markdown marks" } else { "Show Markdown marks" }, p, |s, _| s.source = !s.source))
+            .child(button("source", if s.source { "Hide Markdown marks" } else { "Show Markdown marks" }, p, |s, _| s.set_source(!s.source)))
             .child(button("writing-assistance",if s.writing.enabled{"Turn off automatic titles and summaries"}else{"Enable automatic titles and summaries"},p,|s,_|s.writing.enabled = !s.writing.enabled))
             .child(copy("When enabled, the model you choose receives draft text to suggest titles and summaries after you pause.",p).wrap()),
         2 => {

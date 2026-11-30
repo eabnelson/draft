@@ -25,6 +25,8 @@ class MemorySecrets implements Secrets{
 function fakeZo(){
   type File={id:string;revision:number;content:Uint8Array;updatedAt:number};
   const files=new Map<string,File>(),trash=new Map<string,File&{path:string}>(),uploads=new Map<string,{path:string;bytes?:Uint8Array}>();
+  const uploadKeys=new Map<string,string>();
+  let expirePut=false,losePutResponse=false,blockUploadSave=false,putCount=0;
   const calls:string[]=[],credentials=new Map([['cred1','secret-1']]),folders=new Set(['/workspace','/shared','/workspace/Writing','/workspace/Plans']);
   let access=new Set<string>(),serial=0,flaky=new Set<string>(['zo.file.create']),racing=0,exchanges=0,expiresIn=300,canUpdate=true,workspaceHidden=false,homeHidden=false,clock=Date.now();
   const hidden=new Set<string>();let duringUpdate:(()=>void)|undefined,duringIndexUpdate:(()=>Promise<void>)|undefined,failIndex=false,repeatPages=false;const listInputs:{input:any;query:any}[]=[],gets:{action:string;etag:string|null;workspace:string}[]=[];
@@ -42,7 +44,16 @@ function fakeZo(){
       const token=jwt({[CLAIMS]:{workspace_id:'wsp_test',credential_id:form.get('client_id')},n:++serial});access.add(token);
       return Response.json({access_token:token,token_type:'Bearer',expires_in:expiresIn});
     }
-    if(url.pathname.startsWith('/upload/')&&request.method==='PUT'){const u=uploads.get(url.pathname.slice(8));if(!u)return new Response(null,{status:404});u.bytes=new Uint8Array(await request.arrayBuffer());return new Response(null,{status:200});}
+    if(url.pathname.startsWith('/upload/')&&request.method==='PUT'){
+      putCount++;
+      const upload=uploads.get(url.pathname.split('/')[2]);if(!upload)return new Response(null,{status:404});
+      if(expirePut||url.searchParams.get('expired')==='true'){expirePut=false;return new Response(null,{status:410});}
+      const bytes=new Uint8Array(await request.arrayBuffer());
+      if(request.headers.get('X-Goog-Hash')!=='md5='+createHash('md5').update(bytes).digest('base64'))return new Response(null,{status:400});
+      upload.bytes=bytes;
+      if(losePutResponse){losePutResponse=false;return new Response(null,{status:503});}
+      return new Response(null,{status:200});
+    }
     if(url.pathname.startsWith('/download/')){const found=find(url.pathname.slice(10));return found?new Response(found[1].content):new Response(null,{status:404});}
     const get=/^\/zo-system-api\/v1\/invoke\/([^/]+)\/v1\/(.+)$/.exec(url.pathname);
     if(url.pathname!=='/zo-system-api/v1/invoke'&&!get)return new Response('no',{status:404});
@@ -85,13 +96,22 @@ function fakeZo(){
       }
       case 'zo.workspace.get':if(workspaceHidden)return error('permission_denied',403);return Response.json({result:{id:input.workspace_id,display_name:'MyCloud'}});
       case 'zo.file.create':{
-        if(input.upload_id){const u=uploads.get(input.upload_id)!;if(files.has(u.path))return error('conflict',409);return put(u.path,u.bytes!);}
+        if(input.upload_id){if(blockUploadSave)return error('unavailable',503);const u=uploads.get(input.upload_id)!;if(files.has(u.path))return error('conflict',409);return put(u.path,u.bytes!);}
         if(!input.create_parent_folders||!input.parent_path.startsWith('/workspace'))return error('resource_not_found',404);
         if(racing>0){racing--;return error('conflict',409);}
         const path=`${input.parent_path}/${input.name}`;if(files.has(path))return error('conflict',409);
         return put(path,new TextEncoder().encode(input.content));
       }
-      case 'zo.file.prepare_create':{const id=`u${++serial}`;uploads.set(id,{path:`${input.parent_path}/${input.name}`});return Response.json({result:{upload_id:id,upload_url:`http://127.0.0.1:${server.port}/upload/${id}`}});}
+      case 'zo.file.prepare_create':
+      case 'zo.file.prepare_update':{
+        const path=input.file_id?find(input.file_id)?.[0]:`${input.parent_path}/${input.name}`;
+        if(!path)return error('resource_not_found',404);
+        const key=input.idempotency_key,id=uploadKeys.get(key)??`u${++serial}`;
+        uploadKeys.set(key,id);
+        if(!uploads.has(id))uploads.set(id,{path});
+        const url=`http://127.0.0.1:${server.port}/upload/${id}?expired=${expirePut}`;
+        return Response.json({result:{upload_id:id,upload_url:uploads.get(id)!.bytes?null:url}});
+      }
       case 'zo.file.update':{
         if(!canUpdate)return error('permission_denied',403);
         if(input.destination_folder_id){
@@ -103,6 +123,11 @@ function fakeZo(){
         const race=duringUpdate;duringUpdate=undefined;race?.();
         const found=find(input.file_id);if(!found)return error('resource_not_found',404);
         const [path,f]=found;if(input.expected_revision!==f.revision)return error('conflict',409);
+        if(input.upload_id){
+          const upload=uploads.get(input.upload_id)!;
+          files.set(path,{...f,revision:f.revision+1,content:upload.bytes!,updatedAt:tick()});
+          return Response.json({result:view(path)});
+        }
         if(new TextDecoder().decode(f.content)===input.content)return Response.json({result:{...view(path),changed:false}});
         files.set(path,{...f,revision:f.revision+1,content:new TextEncoder().encode(input.content),updatedAt:tick()});return Response.json({result:view(path)});
       }
@@ -115,6 +140,8 @@ function fakeZo(){
   }});
   const at=(path:string,base=BASE)=>`${base}/${path}`;
   return {server,files,trash,calls,credentials,folders,listInputs,gets,
+    expireUploadUrl(){expirePut=true;},loseUploadResponse(){losePutResponse=true;},
+    blockUploadSave(value:boolean){blockUploadSave=value;},get putCount(){return putCount;},
     duringUpdate(run:()=>void){duringUpdate=run;},repeatPages(){repeatPages=true;},
     duringIndexUpdate(run:()=>Promise<void>){duringIndexUpdate=run;},failIndexUpdates(value:boolean){failIndex=value;},
     origin:`http://127.0.0.1:${server.port}`,
@@ -220,6 +247,29 @@ test('every draft, version and image is saved to the folder, and only changes ar
   expect(writes().slice(sent)).toEqual(['zo.file.update','zo.file.update','zo.file.update']);
   expect(f.zo.text(`${f.zo.pkg(d.id)}/versions/v2.md`)).toBe('Punchier still.');
   expect(f.zo.files.get(`${BASE}/${f.zo.pkg(d.id)}/versions/v2.md`)?.revision).toBe(2);
+}));
+
+test('a restarted host finalizes image bytes already uploaded after renewing an expired URL',()=>fixture(async f=>{
+  let d=fresh();d=editVersion(d,d.versions[0].id,'A draft with an image.');
+  await f.store.save(d);const {src}=await f.store.saveMedia(d.id,png,'image/png');
+  await link(f);f.zo.expireUploadUrl();f.zo.blockUploadSave(true);
+  await f.sync.run();expect(f.sync.status().state).toBe('error');expect(f.zo.putCount).toBe(2);
+  await f.sync.close();f.zo.blockUploadSave(false);
+  const again=new ZoSync(f.root,f.store,{secrets:f.secrets,config:{authOrigin:f.zo.origin,apiOrigin:f.zo.origin},sleep:async()=>{},timers:false});
+  await again.initialize();await again.run();
+  expect(again.status().state).toBe('synced');expect(f.zo.putCount).toBe(2);
+  expect(f.zo.files.get(`${BASE}/${f.zo.pkg(d.id)}/${src}`)?.content).toEqual(png);
+  await again.close();
+}));
+
+test('a lost signed PUT response resumes a replacement at the original revision',()=>fixture(async f=>{
+  let d=fresh();d=editVersion(d,d.versions[0].id,'First text.');
+  await f.store.save(d);await link(f);await f.sync.run();
+  const text='Draft text. '.repeat(48000);
+  await f.store.save(editVersion(d,d.versions[0].id,text));f.zo.loseUploadResponse();
+  await f.sync.run();expect(f.sync.status().state).toBe('synced');
+  expect(f.zo.putCount).toBe(1);expect(f.zo.text(`${f.zo.pkg(d.id)}/versions/v1.md`)).toBe(text);
+  expect(f.zo.files.get(`${BASE}/${f.zo.pkg(d.id)}/versions/v1.md`)?.revision).toBe(2);
 }));
 
 test('writing changed both here and in Zo is kept twice, never lost',()=>fixture(async f=>{

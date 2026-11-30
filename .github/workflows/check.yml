@@ -33,7 +33,7 @@ jobs:
           bun-version: 1.4.3
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.96.1
+          toolchain: 1.99.1
           components: rustfmt, clippy
       - name: Install Linux window-system development libraries
         if: runner.os == 'Linux'

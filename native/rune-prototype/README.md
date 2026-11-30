@@ -116,9 +116,8 @@ actions, export, archive/restore, Recovery, Settings navigation, sync-error visi
 and recovery, and the final write barrier. Snapshots and tree dumps
 go to `native/rune-prototype/artifacts/`.
 
-Linux compilation, formatting, Clippy, and the full headless interaction checks
-pass in the official `rust:1.96.1-bookworm` ARM64 container with Bun 1.4.3,
-`pkg-config`, `libxkbcommon-dev`, and `libwayland-dev` installed. Running a
+Linux development uses the repository’s Rust toolchain and Bun with `pkg-config`,
+`libxkbcommon-dev`, and `libwayland-dev`. The headless editor checks run on ARM64 Linux. Running a
 Linux window also requires a desktop session and graphics drivers. X11/Wayland
 interaction and Orca have not been verified.
 
@@ -183,8 +182,7 @@ filesystem and loopback-only networking for local test hosts. The additional
 `bun native/rune-prototype/checks/update.ts` check exercises a real native feature
 build, verification, activation, and rollback without contacting a model.
 
-The framework extension for inline media and Mesa rendering is documented under
-[`native/vendor`](../vendor/README.md). Manual screen-reader, real input-method,
+Draft uses a pinned upstream Rune revision for editable inline images and Mesa rendering. The Rune dependency and all of its registry patches in `Cargo.toml` must use the same Git revision. Manual screen-reader, real input-method,
 desktop-wide quick capture, and Linux desktop activation need further manual
 coverage. Linux full-host upgrades currently require downloading the portable
 package. The native Mac app has shipped since 0.3.0-alpha.71, through Developer ID
