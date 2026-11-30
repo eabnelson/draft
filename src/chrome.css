@@ -20,14 +20,16 @@ body::before{content:"";position:fixed;inset:0;z-index:-2;background:var(--chrom
 .version-tab-pill::before{background:linear-gradient(var(--chrome-top),var(--chrome-bottom)),var(--tab-glass);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15);transition:none}
 .version-tab-pill::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(var(--chrome-rim),var(--chrome-edge));mask:var(--pill-edge,linear-gradient(transparent,transparent)) 0 0/100% 100% no-repeat;-webkit-mask:var(--pill-edge,linear-gradient(transparent,transparent)) 0 0/100% 100% no-repeat}
 .version-tab-bubble{transition:none;color:var(--foreground)}
-.version-tab-title{max-width:260px;min-width:40px}
-.version-tab-neck{width:8px;transition:none}
-.version-tab-meta{min-width:64px;justify-content:center;font-variant-numeric:tabular-nums}
-.version-tab-time{width:40px;min-width:40px;padding:0 7px}
-.version-column:not(.settings-column) .version-tab-meta{width:80px;min-width:80px;flex-basis:80px}
-.version-column:not(.settings-column) .version-tab-time{width:40px;min-width:40px;flex-basis:40px}
+.version-tab-neck{transition:none}
+.version-tab-pill[role=tab]{--tab-sheen:rgba(255,255,255,.5);--tab-shadow:rgba(0,0,0,.09)}
+.dark .version-tab-pill[role=tab]{--tab-glass:rgba(174,194,219,.055);--tab-sheen:rgba(255,255,255,.065);--tab-shadow:rgba(0,0,0,.18)}
+.version-tab-pill[role=tab]::before{background:radial-gradient(ellipse at top left,var(--tab-sheen),transparent 80%),linear-gradient(var(--chrome-top),transparent),linear-gradient(var(--chrome-bottom),var(--chrome-bottom)),var(--tab-glass)}
+.tab-shadow{position:absolute;inset:0;z-index:-2;pointer-events:none;transform:translateY(2px);filter:blur(2px)}
+.tab-shadow::before{content:"";position:absolute;inset:0;background:var(--tab-shadow);mask:var(--pill-shape) 0 0/100% 100% no-repeat}
+.version-tab-pill[aria-selected=false] .version-tab-title{font-weight:450}
+.version-tab-pill[role=tab] .version-tab-meta{color:var(--muted-foreground);font-variant-numeric:normal}
+.settings-column .version-tab-meta{min-width:64px;justify-content:center}
 .version-column:not(.settings-column) .demo-goal{width:92px;min-width:92px;flex-basis:92px;font-size:10px;padding:0 7px}
-.version-column:not(.is-active) .version-tab-title{color:var(--foreground)}
 .version-scroll{padding-top:40px;mask:none;-webkit-mask:none}
 .version-scroll .paper{padding-top:40px}
 .footer-pill::before{backdrop-filter:blur(10px) saturate(1.15);-webkit-backdrop-filter:blur(10px) saturate(1.15)}

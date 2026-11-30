@@ -19,13 +19,17 @@ const Neck=()=><span className="version-tab-neck" aria-hidden="true"/>;
 // Each tab is a row of glass bubbles: the version's name (or first sentence), then its reading
 // time and characters (those of the highlighted text while you select).
 function VersionTab({version,selection,renaming,onRename}:{version:Version;selection:string;renaming:boolean;onRename:(name:string|null)=>void}){
-  const source=selection||version.text,title=versionTitle(version),count=characters(source),time=shortReadingTime(proseWords(source)),meta=`version-tab-bubble version-tab-meta ${selection?'is-selection':''}`;
+  const source=selection||version.text,name=versionTitle(version),title=name||'Untitled';
+  const count=`${characters(source)} char`,time=shortReadingTime(proseWords(source))||'1s';
+  // Match the point widths in the native tab. Only the title shrinks in a narrow column.
+  const titleWidth=Math.min(260, Math.max(48, [...title].length * 6.3 + 26));
+  const counter=(label:string)=><span className="version-tab-bubble version-tab-meta" style={{width:label.length * 5.8 + 20}}>{label}</span>;
   return <>
-    {renaming?<span className="version-tab-bubble version-tab-title is-renaming"><NameField className="version-rename" label={`Name version ${version.number}`} initial={title} onDone={onRename}/></span>:
-    <Marquee className={`version-tab-bubble version-tab-title ${title?'':'is-untitled'}`} text={title||'Untitled'}/>}
-    {/* A narrow glass neck joins each bubble to the next. */}
-    <Neck/><span className={`${meta} version-tab-time`}>{time||'0s'}</span>
-    <Neck/><span className={meta}>{count} char</span>
+    <span className="tab-shadow" aria-hidden="true"/>
+    {renaming?<span className="version-tab-bubble version-tab-title is-renaming" style={{width:titleWidth}}><NameField className="version-rename" label={`Name version ${version.number}`} initial={name} onDone={onRename}/></span>:
+      <Marquee className="version-tab-bubble version-tab-title" width={titleWidth} text={title}/>}
+    <Neck/>{counter(time)}
+    <Neck/>{counter(count)}
   </>;
 }
 
