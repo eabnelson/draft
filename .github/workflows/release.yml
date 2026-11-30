@@ -106,7 +106,7 @@ jobs:
   release:
     needs: [prepare, linux]
     if: ${{ needs.prepare.outputs.skipped == 'false' && !inputs.verify_existing }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     permissions:
       contents: write
@@ -201,7 +201,7 @@ jobs:
   clean-mac:
     needs: [prepare, release]
     if: ${{ always() && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.verify_existing)) }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     permissions:
       # GitHub only exposes unpublished draft releases to identities with push access.
