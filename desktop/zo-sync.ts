@@ -39,7 +39,7 @@ const NAME_WORDS=5,NAME_LENGTH=60;
 export const renameDue=(named:number,words:number)=>words-named>=Math.max(25,named/5)||named-words>=Math.max(25,named/5);
 export const SYNC_INDEX='Draft-sync.json';
 const IDLE_MS=300_000,ACTIVITY_CHECK_MS=15_000;
-const INLINE_BYTES=512*1024;
+const INLINE_WRITE_BYTES=4*1024*1024,REQUEST_BYTES=20*1024*1024;
 const TRANSIENT=new Set(['authorization_changed','implementation_unavailable','temporarily_unavailable','unavailable','rate_limited','internal_error','timeout']);
 const MEDIA_NAME=/^[a-f0-9]{32}\.(png|jpg|webp|gif)$/,VERSION_NAME=/^v\d+\.md$/;
 // A draft's file as sync tracks it, by the draft's ID: <id>.draft/... for live drafts,
@@ -106,7 +106,13 @@ export class SecretService implements Secrets {
   async delete(account:string){if(!await this.get(account))return;const result=await this.run(['clear',...this.attributes(account)]);if(result.code!==0)throw Error('Draft couldn’t remove the credential from your system keyring.');}
 }
 
-export class ZoError extends Error{constructor(readonly code:string,message:string,readonly transient=false){super(message);}}
+export class ZoError extends Error{constructor(readonly code:string,message:string,readonly transient=false,readonly grantHint?:string){super(message);}}
+function grantHint(action:string,details:any):string|undefined{
+  if(details?.reason!=='grant_required'||details.action!==action)return;
+  const scope=details.scope;
+  if(!['workspace','folder','file'].includes(scope?.type)||typeof scope.id!=='string'||!/^[\w-]{1,200}$/.test(scope.id))return;
+  return `Zo requires ${action} on ${scope.type} ${scope.id}. Ask your workspace administrator to check Draft’s scoped setup grants, then try again.`;
+}
 class NeedsCredentials extends Error{}
 
 type FileState={id:string;revision:number;sha:string;md5?:string;size:number;mtime:number};
@@ -117,12 +123,13 @@ type FileState={id:string;revision:number;sha:string;md5?:string;size:number;mti
 type IndexChange={change:string;place:Place|'deleted'};
 type IndexHead={id:string;revision:number};
 type SyncIndex={schemaVersion:1;generation:string;changes:Record<string,IndexChange>};
-type State={schemaVersion:3;auth?:'oauth';clientId:string;workspaceId:string;workspaceName?:string;base?:string;files:Record<string,FileState>;baseVersions?:Record<string,string[]>;deleted?:Record<string,number>;cleanup?:string[];names?:Record<string,string>;lastSyncedAt?:string;connectedAt:string;indexHead?:IndexHead;pendingIndex?:Record<string,IndexChange>;lastInventoryAt?:number};
+type PackageDeletion={phase:'trash'|'purge';files:(RemoteFile&{rel:string;trashedRevision?:number})[];attempted:number};
+type State={schemaVersion:3;auth?:'oauth';clientId:string;workspaceId:string;workspaceName?:string;subject?:Workspace['subject'];selecting?:'workspace'|'folder';base?:string;baseId?:string;files:Record<string,FileState>;baseVersions?:Record<string,string[]>;deleted?:Record<string,number>;deletion?:PackageDeletion;cleanup?:string[];names?:Record<string,string>;lastSyncedAt?:string;connectedAt:string;indexHead?:IndexHead;pendingIndex?:Record<string,IndexChange>;lastInventoryAt?:number};
 type RemoteEntry={id:string;revision:number;updatedAt:number;md5?:string|null};
 type KnowledgeEntry={kind:string;path:string;folder?:{name:string};file?:{id:string;revision:number;updated_at?:string};md5?:string|null};
 export type SyncStatus={
   state:'off'|'signing-in'|'choose-workspace'|'choose-folder'|'waiting'|'syncing'|'synced'|'needs-credentials'|'error';
-  workspace?:string;folder?:string;lastSyncedAt?:string;pending?:number;message?:string;
+  workspace?:string;folder?:string;identity?:string;lastSyncedAt?:string;pending?:number;message?:string;
   /// Where drafts live on this computer, and the last sync in words ("2 minutes ago").
   local?:string;lastSynced?:string;
 };
@@ -185,18 +192,20 @@ export class ZoSync{
   // One Keychain item per data folder, so a test or development copy of Draft never uses the real app's credential.
   private get account(){return `client-${sha256(this.dataRoot).slice(0,16)}`;}
   private get resource(){return `${this.config.apiOrigin}/zo-system-api`;}
-  private get stopped(){return ['needs-credentials','signing-in','choose-workspace'].includes(this.phase);}
+  private get stopped(){return ['needs-credentials','signing-in','choose-workspace','choose-folder'].includes(this.phase);}
 
   async initialize(){
     await this.auth.initialize();
     try{if(await exists(this.statePath)){const value=await readJSON<State>(this.statePath);if([2,3].includes((value as {schemaVersion:number})?.schemaVersion)&&typeof value.clientId==='string'&&typeof value.workspaceId==='string')this.state={...value,schemaVersion:3,files:value.files??{}};}}catch{}
     if(!this.state){if(this.auth.enabled)this.phase='choose-workspace';return;}
-    if(!this.state.base){this.phase='choose-folder';return;}
+    if(this.state.selecting==='workspace'){this.phase=this.auth.enabled?'choose-workspace':'needs-credentials';return;}
+    if(!this.state.base||this.state.selecting==='folder'){this.phase='choose-folder';return;}
     this.phase='waiting';this.startSweep();this.schedule(0);
   }
   status():SyncStatus{
     const s=this.state;
-    return {state:this.phase,workspace:s?.workspaceName,folder:s?.base,lastSyncedAt:s?.lastSyncedAt,lastSynced:s?.lastSyncedAt?moment(s.lastSyncedAt):undefined,local:this.store.root,pending:this.pending||undefined,message:this.message??this.notice};
+    const identity=s?.subject?`${s.subject.type==='user'?'Personal account':'Service account'} (${s.subject.id})`:s&&!s.auth?'Service-account credential':undefined;
+    return {state:this.phase,workspace:s?.workspaceName,folder:s?.base,identity:s?.selecting==='workspace'?undefined:identity,lastSyncedAt:s?.lastSyncedAt,lastSynced:s?.lastSyncedAt?moment(s.lastSyncedAt):undefined,local:this.store.root,pending:this.pending||undefined,message:this.message??this.notice};
   }
   // Called after any save. It only notes the change; the upload happens later, off the save path.
   changed(){
@@ -244,6 +253,11 @@ export class ZoSync{
     const state=this.state;if(!state?.base||this.stopped)return;
     this.phase='syncing';this.message=undefined;this.notice=undefined;
     try{
+      await this.identifyLegacySignIn();
+      if(state.deletion){
+        if(!state.baseId||await this.folderId(state.base,false)!==state.baseId)throw new ZoError('resource_not_found','The selected folder is unavailable.');
+        await this.finishDeletion(state);fullScan=true;
+      }
       let local=this.worthSaving(state,await this.localFiles());
       const head=await this.checkIndex(state);if(this.state!==state)return;
       this.lastCheck=this.now();
@@ -252,12 +266,12 @@ export class ZoSync{
       const audit=!state.lastInventoryAt||this.now()-state.lastInventoryAt>=AUDIT_MS;
       const changed=!head||!state.indexHead||head.id!==state.indexHead.id||head.revision!==state.indexHead.revision;
       let titles=await this.titles(local);
-      const inventory=fullScan||audit||changed||localWork||Object.keys(state.pendingIndex??{}).length>0||this.retitleDue(state,titles);
+      const inventory=fullScan||audit||changed||localWork||!!state.cleanup?.length||Object.keys(state.pendingIndex??{}).length>0||this.retitleDue(state,titles);
       if(fullScan||audit||changed)this.folderCache.clear();
-      await this.cleanup(state);
       // Index entries are hints, never authority to delete writing. Actual changes still
       // use complete folder inventories and the existing revision/merge checks.
       const remote=inventory?await this.remoteFiles(state,local):null;if(this.state!==state)return;
+      if(remote)await this.cleanup(state);
       if(remote&&await this.reconcile(state,local,remote)){local=this.worthSaving(state,await this.localFiles());titles=await this.titles(local);}
       if(this.state!==state)return;
       await this.push(state,local,titles);
@@ -290,7 +304,7 @@ export class ZoSync{
       if(!(error instanceof ZoError))console.error('Draft sync:',error);
       // Zo answers the same way whether a folder is missing or out of reach.
       this.message=code==='quota_exceeded'?`${state.workspaceName??'Your workspace'} is out of storage. Your drafts are safe on this Mac.`
-        :code==='permission_denied'||code==='resource_not_found'?`Draft can’t save to ${state.base}. In Zo, give its service account edit access to that folder, then choose Sync now.`
+        :code==='permission_denied'||code==='resource_not_found'?(error instanceof ZoError&&error.grantHint||`Draft can’t access ${state.base}. Check the folder and Draft’s Zo setup grants, then choose Sync now.`)
         :code==='conflict'?'A draft changed in Zo while syncing. Draft will merge it on the next check. Your writing is safe on this Mac.'
         :'Draft couldn’t reach Zo. It will try again soon. Your drafts are safe on this Mac.';
       // Missing access needs a person; anything else is tried again in a minute.
@@ -328,7 +342,11 @@ export class ZoSync{
   // Walk only package folders and their versions/media, and refuse an incomplete inventory.
   // Files are keyed by the draft's ID (see parseRel), whatever their folder in Zo is called.
   private async remoteFiles(state:State,local:LocalFile[]):Promise<Map<string,RemoteEntry>|null>{
-    const folder=await this.folderId(state.base!,false);if(!folder)return null;
+    const folder=await this.folderId(state.base!,false);
+    if(!folder&&state.baseId)throw new ZoError('resource_not_found','The selected folder is unavailable.');
+    if(!folder)return null;
+    if(state.baseId&&state.baseId!==folder)throw new ZoError('resource_not_found','The selected folder was replaced.');
+    state.baseId=folder;
     const base=state.base!,names=state.names??={};
     const known=new Set([...local.map(f=>f.rel),...Object.keys(state.files)].map(rel=>parseRel(rel)?.id).filter(Boolean) as string[]);
     for(const id of Object.keys(names))known.add(id);
@@ -452,7 +470,7 @@ export class ZoSync{
       if(!lp){
         const deletedAt=state.deleted[id]??(k.length?deletedHere.get(id):undefined);
         // Written in Zo since: that wins over the delete, and the draft comes back.
-        const writtenThere=r.some(rel=>{const f=remote.get(rel)!,known=state.files[rel];return state.deleted![id]?f.updatedAt>state.deleted![id]:!known||known.revision!==f.revision;});
+        const writtenThere=r.some(rel=>{const f=remote.get(rel)!,known=state.files[rel];return state.deleted![id]?f.updatedAt>state.deleted![id]:!known||known.id!==f.id||known.revision!==f.revision;});
         if(deletedAt&&!writtenThere){if(r.length||k.length)await this.deleteRemote(state,id,[...new Set([...r,...k])],remote);continue;}
         if(!r.length){for(const rel of k)delete state.files[rel];continue;}
         if(!r.some(rel=>rel.endsWith('/draft.json')))continue;
@@ -527,10 +545,13 @@ export class ZoSync{
     await this.save();
   }
   private async download(fileId:string):Promise<{bytes:Buffer;revision:number;id:string}>{
-    const read=await this.invoke<{file:{id:string;revision:number};content:{format:string;url?:string;text?:string}}>('zo.file.read',{file_id:fileId,format:'url'});
-    if(read.content.format==='text'&&typeof read.content.text==='string')return {bytes:Buffer.from(read.content.text,'utf8'),revision:read.file.revision,id:read.file.id};
+    const read=await this.invoke<{file:RemoteFile;content:{format:'text';text:string}|{format:'bytes';bytes_base64:string}|{format:'url';url:string}}>('zo.file.read',{file_id:fileId});
+    const {content,file}=read;
+    if(content.format==='text')return {...file,bytes:Buffer.from(content.text,'utf8')};
+    if(content.format==='bytes')return {...file,bytes:Buffer.from(content.bytes_base64,'base64')};
+    if(content.format!=='url'||!content.url)throw Error('Zo returned an unreadable file.');
     for(let attempt=0;;attempt++){
-      let response:Response|undefined;try{response=await this.fetch(read.content.url!,{signal:AbortSignal.timeout(120_000)});}catch{}
+      let response:Response|undefined;try{response=await this.fetch(content.url,{signal:AbortSignal.timeout(120_000)});}catch{}
       if(response?.ok)return {bytes:Buffer.from(await response.arrayBuffer()),revision:read.file.revision,id:read.file.id};
       if(attempt>=3)throw new ZoError('download_failed','The download from Zo didn’t finish.',true);
       await this.sleep(1000*2**attempt);
@@ -538,21 +559,54 @@ export class ZoSync{
   }
   // Deleted on this Mac: into Zo's trash, then cleared, with its folders removed once Zo lets them go.
   private async deleteRemote(state:State,id:string,rels:string[],remote:Map<string,RemoteEntry>){
-    await this.markIndex(state,id,'deleted');
-    for(const rel of rels){
-      const fileId=remote.get(rel)?.id??state.files[rel]?.id;
-      if(fileId){
-        try{await this.invoke('zo.file.delete',{file_id:fileId});}catch(error){if(!(error instanceof ZoError&&error.code==='resource_not_found'))throw error;}
-        try{await this.invoke('zo.file.purge',{file_id:fileId});}catch{}
-      }
-      delete state.files[rel];
+    // Only trash files actually seen in the inventory. Keep the manifest live until last.
+    const files=rels.flatMap(rel=>{const file=remote.get(rel);return file?[{rel,id:file.id,revision:file.revision}]:[];});
+    files.sort((a,b)=>Number(a.rel.endsWith('/draft.json'))-Number(b.rel.endsWith('/draft.json')));
+    const deletion:PackageDeletion={phase:'trash',files,attempted:0};
+    state.deletion=deletion;
+    for(const file of deletion.files){
+      // Record the attempted revision before the call, including the lost-response case.
+      deletion.attempted++;await this.save();
+      const result=await this.invoke<RemoteFile>('zo.file.delete',{file_id:file.id,expected_revision:file.revision});
+      if(result.id!==file.id||result.revision!==file.revision+1)throw new ZoError('conflict','Zo returned a different deleted revision.');
+      file.trashedRevision=result.revision;
     }
     const packages=new Set(rels.flatMap(rel=>{
       const p=parseRel(rel)!,at=`${state.base}/${p.place==='archived'?'Archive/':''}`;
       return [dirname(this.remotePath(state,relOf(id,p.place,'draft.json'))),...[...this.remoteFolders.get(`${p.place}:${id}`)??[]].map(name=>at+name)];
     }));
     state.cleanup=[...new Set([...state.cleanup??[],...[...packages].flatMap(p=>[`${p}/versions`,`${p}/media`,p])])];
-    delete state.names?.[id];state.deleted![id]=Date.now();await this.save();
+    for(const rel of rels)delete state.files[rel];
+    delete state.names?.[id];state.deleted![id]=Date.now();
+    deletion.phase='purge';await this.markIndex(state,id,'deleted');
+    await this.finishDeletion(state);
+  }
+  private async finishDeletion(state:State){
+    const deletion=state.deletion!;
+    for(const file of deletion.files.slice(0,deletion.attempted)){
+      try{
+        if(deletion.phase==='purge'){
+          await this.invoke('zo.file.purge',{file_id:file.id,expected_revision:file.trashedRevision});
+        }else{
+          // An interrupted package delete never commits. Put its exact trashed revisions
+          // back before the next inventory, so the normal merge sees the complete draft.
+          // Metadata by ID returns resource_not_found for trash. A live file (including
+          // the one whose concurrent edit refused the delete) needs no restoration.
+          try{await this.invoke('zo.file.get_metadata',{file_id:file.id});continue;}
+          catch(error){if(!(error instanceof ZoError&&error.code==='resource_not_found'))throw error;}
+          const revision=file.trashedRevision??file.revision+1;
+          const restored=await this.invoke<RemoteFile>('zo.file.restore',{file_id:file.id,expected_revision:revision,idempotency_key:`draft-restore-${file.id}-${revision}`});
+          const known=state.files[file.rel];
+          if(known?.id===file.id&&known.revision===file.revision)known.revision=restored.revision;
+        }
+      }catch(error){
+        if(error instanceof ZoError&&error.code==='resource_not_found')continue;
+        // A restored, changed or leased file is no longer a candidate for this purge.
+        if(deletion.phase==='purge'&&error instanceof ZoError&&error.code==='conflict')continue;
+        throw error;
+      }
+    }
+    delete state.deletion;await this.save();
   }
   private async cleanup(state:State){
     const left:string[]=[];
@@ -602,18 +656,28 @@ export class ZoSync{
     const here=new Set(files.map(f=>f.rel)),packages=new Set(files.map(f=>{const p=parseRel(f.rel)!;return `${p.place}:${p.id}`;}));
     const removed=Object.keys(state.files).filter(rel=>{const p=parseRel(rel);return p&&!here.has(rel)&&packages.has(`${p.place}:${p.id}`);});
     this.pending=changed.length+removed.length;
+    // Check removed versions while their metadata is still in the remote manifest.
+    // If a writer won the race, the next pull can recover the version with its identity.
+    for(const rel of removed){
+      if(this.state!==state)return;
+      const draft=parseRel(rel)!;await this.markIndex(state,draft.id,draft.place);
+      const known=state.files[rel];
+      try{await this.invoke('zo.file.delete',{file_id:known.id,expected_revision:known.revision});}
+      catch(error){
+        if(error instanceof ZoError&&error.code==='conflict'){
+          // A lost delete response can be retried after Zo has advanced the revision.
+          try{await this.invoke('zo.file.get_metadata',{file_id:known.id});throw error;}
+          catch(check){if(!(check instanceof ZoError&&check.code==='resource_not_found'))throw check;}
+        }else if(!(error instanceof ZoError&&error.code==='resource_not_found'))throw error;
+      }
+      delete state.files[rel];this.pending--;await this.save();
+    }
     for(const item of changed){
       if(this.state!==state)return;
       const draft=parseRel(item.file.rel);if(draft)await this.markIndex(state,draft.id,draft.place);
       const remote=await this.upload(state,item.file.rel,item.bytes,item.sha);
       state.files[item.file.rel]={...remote,sha:item.sha,md5:createHash('md5').update(item.bytes).digest('hex'),size:item.file.size,mtime:item.file.mtime};
       this.pending--;await this.save();
-    }
-    for(const rel of removed){
-      if(this.state!==state)return;
-      const draft=parseRel(rel)!;await this.markIndex(state,draft.id,draft.place);
-      try{await this.invoke('zo.file.delete',{file_id:state.files[rel].id});}catch(error){if(!(error instanceof ZoError&&error.code==='resource_not_found'))throw error;}
-      delete state.files[rel];this.pending--;await this.save();
     }
   }
   private async markIndex(state:State,id:string,place:IndexChange['place']){
@@ -774,7 +838,9 @@ export class ZoSync{
   }
   private async upload(state:State,rel:string,bytes:Buffer,sha:string):Promise<RemoteFile>{
     const path=this.remotePath(state,rel),known=state.files[rel],key=(step:string,revision=0)=>`draft-${step}-${sha256(`${state.workspaceId}:${path}:${sha}:${revision}`).slice(0,48)}`;
-    const text=!rel.includes('/media/')&&bytes.length<=INLINE_BYTES?bytes.toString('utf8'):null;
+    // Leave space for the bounded action envelope, path, and key after JSON escaping.
+    let text=!rel.includes('/media/')&&bytes.length<=INLINE_WRITE_BYTES?bytes.toString('utf8'):null;
+    if(text!==null&&Buffer.byteLength(JSON.stringify(text))>REQUEST_BYTES-16*1024)text=null;
     const replace=async(file:RemoteFile):Promise<RemoteFile>=>{
       try{return await this.replace(file,bytes,text,key('update',file.revision));}
       catch(error){
@@ -855,7 +921,7 @@ export class ZoSync{
       if(response?.ok&&body&&'result' in body)return {result:body.result as T,etag:response.headers.get('etag')??undefined};
       const code=String(body?.error?.code??(response?`http_${response.status}`:'network')),transient=!response||response.status>=500||response.status===429||TRANSIENT.has(code);
       if(response?.status===401)throw new NeedsCredentials();
-      if(!transient||attempt>=4)throw new ZoError(code,String(body?.error?.message??'Zo didn’t accept the request.'),transient);
+      if(!transient||attempt>=4)throw new ZoError(code,String(body?.error?.message??'Zo didn’t accept the request.'),transient,code==='permission_denied'?grantHint(action,body?.error?.details):undefined);
       const after=Number(body?.error?.details?.retry_after_seconds??response?.headers.get('retry-after'));
       await this.sleep(Number.isFinite(after)&&after>0?Math.min(after,60)*1000:1000*2**attempt);
     }
@@ -873,14 +939,28 @@ export class ZoSync{
     })().finally(()=>{this.exchanging=undefined;});
     return this.exchanging;
   }
+  private async identifyLegacySignIn(){
+    const state=this.state;
+    if(state?.auth!=='oauth'||state.subject||state.selecting)return;
+    const workspace=(await this.auth.workspaces()).find(w=>w.workspace_id===state.workspaceId);
+    if(!workspace)throw new SignInNeeded('Reconnect to your Zo workspace.');
+    state.subject=workspace.subject;await this.save();
+  }
   async signIn(open:(url:string)=>Promise<void>=openExternalLink):Promise<SyncStatus>{
     await this.pause();this.phase='signing-in';this.message=undefined;
     try{
+      if(this.state){
+        // Older installations did not record the identity or folder ID. Capture them
+        // while the old credential still works, otherwise start fresh on selection.
+        await this.identifyLegacySignIn().catch(()=>{});
+        if(!this.state.selecting&&this.state.base&&!this.state.baseId)
+          this.state.baseId=await this.folderId(this.state.base,false).catch(()=>null)??undefined;
+        this.state.selecting='workspace';await this.save();
+      }
       if(this.auth.enabled||this.auth.legacy)await this.auth.disconnect();
       const url=await this.auth.begin(async error=>{
         if(error){this.phase='needs-credentials';this.message=error.message;return;}
-        this.state=null;this.access=undefined;
-        await atomicWrite(this.statePath,JSON.stringify({schemaVersion:3,disconnected:true})+'\n');
+        this.access=undefined;
         await this.secrets.delete(this.account);
         this.phase='choose-workspace';this.message=undefined;
       });
@@ -893,7 +973,9 @@ export class ZoSync{
     if(!workspace)throw Error('Choose a workspace you approved in Zo.');
     await this.pause();
     this.folderCache.clear();
-    this.state={schemaVersion:3,auth:'oauth',clientId:ZO_CLIENT_ID,workspaceId:workspace.workspace_id,workspaceName:workspace.name,files:{},connectedAt:new Date().toISOString()};
+    const previous=this.state;
+    const same=previous?.auth==='oauth'&&previous.workspaceId===workspace.workspace_id&&previous.subject?.type===workspace.subject.type&&previous.subject.id===workspace.subject.id;
+    this.state={schemaVersion:3,files:{},...(same?previous:{}),auth:'oauth',clientId:ZO_CLIENT_ID,workspaceId:workspace.workspace_id,workspaceName:workspace.name,subject:workspace.subject,selecting:'folder',connectedAt:new Date().toISOString()};
     this.phase='choose-folder';this.message=undefined;await this.save();return this.status();
   }
   private async pause(){
@@ -925,17 +1007,19 @@ export class ZoSync{
     try{access=await this.exchange(clientId,clientSecret);}catch{throw Error('Draft couldn’t reach Zo. Try again in a moment.');}
     if(access==='rejected')throw Error('Zo didn’t accept this credential. Check that you copied the whole file, or create a new credential.');
     const workspaceId=workspaceOf(access.token);
+    const workspace=(await this.auth.workspaces(access.token).catch(()=>[])).find(w=>w.workspace_id===workspaceId);
     await this.pause();this.auth.cancel();this.folderCache.clear();
     await this.secrets.set(this.account,clientSecret);
     // A new credential for the same workspace keeps its folder and what is already saved there.
     const previous=this.state?.workspaceId===workspaceId?this.state:null,base=chosen??previous?.base;
     clearTimeout(this.timer);this.timer=undefined;
-    const same=previous&&previous.base===base?previous:null;
-    this.state={schemaVersion:3,clientId,workspaceId,workspaceName:parsed.workspaceName??previous?.workspaceName,base,files:same?.files??{},baseVersions:same?.baseVersions,deleted:same?.deleted,cleanup:same?.cleanup,names:same?.names,lastSyncedAt:same?.lastSyncedAt,indexHead:same?.indexHead,pendingIndex:same?.pendingIndex,lastInventoryAt:same?.lastInventoryAt,connectedAt:new Date().toISOString()};
+    const sameIdentity=workspace&&previous?.subject?workspace.subject.type===previous.subject.type&&workspace.subject.id===previous.subject.id:previous&&!previous.auth&&previous.clientId===clientId;
+    const same=sameIdentity&&previous?.base===base?previous:null;
+    this.state={schemaVersion:3,files:{},...same,auth:undefined,selecting:undefined,clientId,workspaceId,subject:workspace?.subject??same?.subject,workspaceName:parsed.workspaceName??workspace?.name??previous?.workspaceName,base,connectedAt:new Date().toISOString()};
     this.access=access;this.message=undefined;
     try{const workspace=await this.invoke<{display_name?:string}>('zo.workspace.get',{workspace_id:workspaceId});if(workspace.display_name)this.state.workspaceName=workspace.display_name;}catch{}
     await this.save();
-    if(base)this.start();else this.phase='choose-folder';
+    if(base){this.forceScan=true;this.start();}else this.phase='choose-folder';
     return this.status();
   }
   private start(){this.paused=false;this.phase='waiting';this.startSweep();this.firstChange=this.now();this.schedule(0);}
@@ -949,6 +1033,7 @@ export class ZoSync{
       let result:{entries:{kind:string;path:string;folder?:{name:string}}[];next_cursor:string|null};
       try{result=await this.invoke('zo.kb.list',at?{path:at}:{},1,cursor?{cursor}:undefined);}
       catch(error){
+        if(error instanceof ZoError&&error.grantHint)throw Error(error.grantHint);
         if(error instanceof ZoError&&['permission_denied','resource_not_found'].includes(error.code))throw Error(at?`This service account can’t see inside ${at}.`:'This service account can’t see your folders. Open a folder it can use.');
         throw error instanceof ZoError?Error('Draft couldn’t reach Zo. Try again in a moment.'):error;
       }
@@ -971,6 +1056,7 @@ export class ZoSync{
     if(!clean||clean==='.'||clean==='..'||/[\/\u0000-\u001f]/.test(clean)||Buffer.byteLength(clean)>255)throw Error('Use a folder name without slashes.');
     try{await this.invoke('zo.folder.create',{parent_path:at,name:clean,idempotency_key:`draft-folder-${crypto.randomUUID()}`});}
     catch(error){
+      if(error instanceof ZoError&&error.grantHint)throw Error(error.grantHint);
       if(error instanceof ZoError&&error.code==='conflict')throw Error(`There’s already something named ${clean} here.`);
       if(error instanceof ZoError&&['permission_denied','resource_not_found'].includes(error.code))throw Error('This service account can’t add folders here.');
       throw error instanceof ZoError?Error('Zo couldn’t make the folder. Try again in a moment.'):error;
@@ -981,11 +1067,29 @@ export class ZoSync{
   // the old folder keeps its copy.
   async chooseFolder(path:unknown):Promise<SyncStatus>{
     const state=this.state;if(!state)throw Error('Connect a Zo workspace first.');
+    if(state.selecting==='workspace'||['needs-credentials','signing-in','choose-workspace'].includes(this.phase))throw Error('Choose an authorized Zo workspace first.');
     const base=normalizeFolder(path);
+    const wasPaused=this.paused;
     await this.pause();
+    let folderId:string|null;
+    try{folderId=await this.folderId(base,false);}
+    catch(error){
+      if(!wasPaused)this.start();
+      if(error instanceof ZoError&&error.grantHint)throw Error(error.grantHint);
+      throw error;
+    }
     this.folderCache.clear();
-    if(base!==state.base){state.base=base;state.files={};state.names=undefined;state.baseVersions=undefined;state.deleted=undefined;state.lastSyncedAt=undefined;state.indexHead=undefined;state.pendingIndex=undefined;state.lastInventoryAt=undefined;await this.save();}
-    if(!this.stopped){this.message=undefined;this.start();}
+    if(state.base&&state.baseId&&state.baseId===folderId){
+      const oldBase=state.base;
+      if(base!==oldBase){
+        state.cleanup=state.cleanup?.filter(path=>path.startsWith(oldBase+'/')).map(path=>base+path.slice(oldBase.length));
+        state.base=base;
+      }
+    }else{
+      this.state={schemaVersion:3,auth:state.auth,clientId:state.clientId,workspaceId:state.workspaceId,workspaceName:state.workspaceName,subject:state.subject,connectedAt:state.connectedAt,base,baseId:folderId??undefined,files:{}};
+    }
+    delete this.state!.selecting;await this.save();
+    this.forceScan=true;this.message=undefined;this.start();
     return this.status();
   }
   // Forget the credential on this Mac. The drafts stay here, and everything already in Zo stays

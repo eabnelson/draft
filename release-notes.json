@@ -1,4 +1,8 @@
 [
+  {"title":"Draft keeps concurrent Zo edits when you delete a draft or version"},
+  {"title":"Reconnect to the same Zo folder and pick up where sync left off"},
+  {"title":"See which Zo account is connected and which permission sync needs"},
+  {"title":"Small files and longer Markdown drafts sync in fewer requests"},
   {
     "title": "Copy Zo workspace setup instructions from Sync settings"
   },

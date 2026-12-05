@@ -27,6 +27,7 @@ pub struct SyncStatus {
     pub state: String,
     pub message: Option<String>,
     workspace: Option<String>,
+    identity: Option<String>,
     folder: Option<String>,
     pending: Option<u64>,
     #[serde(rename = "lastSynced")]
@@ -247,7 +248,7 @@ fn sync(s: &State, dark: bool, p: design::Palette) -> El {
         "signing-in" => (
             p.stage(dark, "Drafting"),
             "Finish signing in".into(),
-            "Zo opened in your browser. Approve Draft there, then come back.".into(),
+            "Zo opened in your browser. Choose the Draft service account to use its folder permissions, then approve.".into(),
         ),
         "choose-workspace" => (
             p.stage(dark, "Drafting"),
@@ -366,6 +367,9 @@ fn sync(s: &State, dark: bool, p: design::Palette) -> El {
             (None, None) => "Not chosen yet".into(),
         };
         places = places.child(place("Zo", zo));
+        if let Some(identity) = &status.identity {
+            places = places.child(place("Connected as", identity.clone()));
+        }
     }
     body = body.child(places);
 
@@ -386,10 +390,19 @@ fn sync(s: &State, dark: bool, p: design::Palette) -> El {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                let label = workspace["name"].as_str().unwrap_or("Workspace");
-                body = body.child(button(&format!("workspace-{id}"), label, p, move |s, _| {
-                    s.settings.request("/sync/workspace", json!({"id":id}))
-                }));
+                let name = workspace["name"].as_str().unwrap_or("Workspace");
+                let account = if workspace["subject"]["type"] == "service_account" {
+                    "service account"
+                } else {
+                    "personal account"
+                };
+                let label = format!("{name} ({account})");
+                body = body.child(button(
+                    &format!("workspace-{id}"),
+                    &label,
+                    p,
+                    move |s, _| s.settings.request("/sync/workspace", json!({"id":id})),
+                ));
             }
             if s.settings.workspaces.is_empty() {
                 body = body.child(copy(
@@ -420,7 +433,7 @@ fn sync(s: &State, dark: bool, p: design::Palette) -> El {
             }))
         }
     }
-    if matches!(status.state.as_str(), "off" | "needs-credentials") {
+    if matches!(status.state.as_str(), "off" | "needs-credentials" | "error") {
         body = body
             .child(copy("First time connecting? Give the setup prompt to an agent in your Zo workspace, then sign in as the Draft service account.", p))
             .child(button("sync-copy-setup", if s.settings.setup_copied { "Setup prompt copied" } else { "Copy setup prompt" }, p, |s, tx| {

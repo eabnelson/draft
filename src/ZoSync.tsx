@@ -102,7 +102,7 @@ function Connect({onConnected,onCancel,signingIn=false}:{onConnected:(status:Syn
       <Button type="submit" size="sm" disabled={busy||!credentials.trim()}>{busy?<><LoaderCircle size={13} className="spin"/>Connecting…</>:<><Cloud size={13}/>Connect</>}</Button>
     </div>
       <div className="settings-actions">
-        <Button type="button" variant="ghost" size="sm" onClick={()=>void openLink('https://app.zo.computer')}>Open Zo<ArrowUpRight size={12}/></Button>
+        <Button type="button" variant="ghost" size="sm" onClick={()=>void openLink('https://cloud.zo.computer')}>Open Zo<ArrowUpRight size={12}/></Button>
         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>file.current?.click()}><FileUp size={13}/>Choose .env file</Button>
         <input ref={file} type="file" accept=".env,text/plain" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void f.text().then(setCredentials);}}/>
       </div>
@@ -205,6 +205,8 @@ export function ZoSyncSettings({status,onChange}:{status?:SyncStatus;onChange:(s
     <h2>Sync with Zo</h2>
     <p className="settings-detail">{status.folder?'Your drafts are synced with a folder in your Zo workspace, on every Mac you connect.':'Sync your drafts with a folder in your Zo workspace, so they’re on every Mac you connect.'}</p>
     {body}
+    {status.identity&&<p className="settings-detail">Connected as {status.identity}</p>}
+    {status.state==='error'&&<details><summary>Zo workspace setup instructions</summary><pre style={{whiteSpace:'pre-wrap'}}>{SETUP_PROMPT}</pre></details>}
     {error&&<div className="inline-error" role="alert">{error}</div>}
   </section>;
 }

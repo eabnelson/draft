@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {DraftStore} from '../desktop/documents';
 import {ZoSync,workspaceOf,parseCredentials,normalizeFolder,folderName,SYNC_INDEX,RETITLE_MS,CHECK_MS,IDLE_CHECK_MS,AUDIT_MS,type Secrets} from '../desktop/zo-sync';
-import {fresh,editVersion,addVersion,rename,type Draft} from '../src/model';
+import {fresh,editVersion,addVersion,deleteVersion,rename,type Draft} from '../src/model';
 
 const CLAIMS='https://zo.computer/claims/system-api';
 const BASE='/workspace/Draft';
@@ -26,7 +26,8 @@ function fakeZo(){
   type File={id:string;revision:number;content:Uint8Array;updatedAt:number};
   const files=new Map<string,File>(),trash=new Map<string,File&{path:string}>(),uploads=new Map<string,{path:string;bytes?:Uint8Array}>();
   const uploadKeys=new Map<string,string>();
-  let expirePut=false,losePutResponse=false,blockUploadSave=false,putCount=0;
+  let expirePut=false,losePutResponse=false,blockUploadSave=false,putCount=0,downloads=0;
+  let beforeDelete:((id:string)=>void)|undefined,missingGrant=false;
   const calls:string[]=[],credentials=new Map([['cred1','secret-1']]),folders=new Set(['/workspace','/shared','/workspace/Writing','/workspace/Plans']);
   let access=new Set<string>(),serial=0,flaky=new Set<string>(['zo.file.create']),racing=0,exchanges=0,expiresIn=300,canUpdate=true,workspaceHidden=false,homeHidden=false,clock=Date.now();
   const hidden=new Set<string>();let duringUpdate:(()=>void)|undefined,duringIndexUpdate:(()=>Promise<void>)|undefined,failIndex=false,repeatPages=false;const listInputs:{input:any;query:any}[]=[],gets:{action:string;etag:string|null;workspace:string}[]=[];
@@ -54,7 +55,7 @@ function fakeZo(){
       if(losePutResponse){losePutResponse=false;return new Response(null,{status:503});}
       return new Response(null,{status:200});
     }
-    if(url.pathname.startsWith('/download/')){const found=find(url.pathname.slice(10));return found?new Response(found[1].content):new Response(null,{status:404});}
+    if(url.pathname.startsWith('/download/')){downloads++;const found=find(url.pathname.slice(10));return found?new Response(found[1].content):new Response(null,{status:404});}
     const get=/^\/zo-system-api\/v1\/invoke\/([^/]+)\/v1\/(.+)$/.exec(url.pathname);
     if(url.pathname!=='/zo-system-api/v1/invoke'&&!get)return new Response('no',{status:404});
     if(!access.has(request.headers.get('authorization')?.slice(7)??''))return error('unauthenticated',401);
@@ -96,6 +97,7 @@ function fakeZo(){
       }
       case 'zo.workspace.get':if(workspaceHidden)return error('permission_denied',403);return Response.json({result:{id:input.workspace_id,display_name:'MyCloud'}});
       case 'zo.file.create':{
+        if(missingGrant)return Response.json({error:{code:'permission_denied',details:{reason:'grant_required',action,scope:{type:'workspace',id:'wsp_test'},policy_ids:['policy_zo_knowledge_create']}}},{status:403});
         if(input.upload_id){if(blockUploadSave)return error('unavailable',503);const u=uploads.get(input.upload_id)!;if(files.has(u.path))return error('conflict',409);return put(u.path,u.bytes!);}
         if(!input.create_parent_folders||!input.parent_path.startsWith('/workspace'))return error('resource_not_found',404);
         if(racing>0){racing--;return error('conflict',409);}
@@ -131,15 +133,40 @@ function fakeZo(){
         if(new TextDecoder().decode(f.content)===input.content)return Response.json({result:{...view(path),changed:false}});
         files.set(path,{...f,revision:f.revision+1,content:new TextEncoder().encode(input.content),updatedAt:tick()});return Response.json({result:view(path)});
       }
-      case 'zo.file.get_metadata':{const path=input.path??find(input.file_id)?.[0];if(!path||!files.has(path))return error('resource_not_found',404);const result=view(path),etag=`"${result.id}-${result.revision}"`;return get&&request.headers.get('if-none-match')===etag?new Response(null,{status:304}):Response.json({result},{headers:get?{ETag:etag}:{}});}
-      case 'zo.file.read':{const found=input.path?files.has(input.path)?[input.path,files.get(input.path)!] as const:undefined:find(input.file_id);if(!found)return error('resource_not_found',404);return Response.json({result:{file:view(found[0]),content:input.format==='text'?{format:'text',text:new TextDecoder().decode(found[1].content)}:{format:'url',url:`http://127.0.0.1:${server.port}/download/${found[1].id}`}}});}
-      case 'zo.file.delete':{const found=find(input.file_id);if(!found)return error('resource_not_found',404);files.delete(found[0]);trash.set(found[1].id,{...found[1],path:found[0]});return Response.json({result:{id:found[1].id}});}
-      case 'zo.file.purge':{if(!trash.delete(input.file_id))return error('resource_not_found',404);return Response.json({result:{job_id:'1'}});}
+      case 'zo.file.get_metadata':{
+        const path=input.path??find(input.file_id)?.[0];if(!path||!files.has(path))return error('resource_not_found',404);const result=view(path),etag=`"${result.id}-${result.revision}"`;return get&&request.headers.get('if-none-match')===etag?new Response(null,{status:304}):Response.json({result},{headers:get?{ETag:etag}:{}});
+      }
+      case 'zo.file.read':{
+        const path=input.path??find(input.file_id)?.[0],file=files.get(path);
+        if(!file)return error('resource_not_found',404);
+        const format=input.format??(file.content.length>512*1024?'url':path.includes('/media/')?'bytes':'text');
+        const content=format==='text'?{format,text:new TextDecoder().decode(file.content)}:format==='bytes'?{format,bytes_base64:Buffer.from(file.content).toString('base64')}:{format,url:`http://127.0.0.1:${server.port}/download/${file.id}`};
+        return Response.json({result:{file:view(path),content}});
+      }
+      case 'zo.file.delete':{
+        beforeDelete?.(input.file_id);
+        const found=find(input.file_id),file=found?.[1]??trash.get(input.file_id);
+        if(!file)return error('resource_not_found',404);
+        if(input.expected_revision!==file.revision)return error('conflict',409);
+        if(found){files.delete(found[0]);trash.set(file.id,{...file,revision:file.revision+1,path:found[0]});}
+        return Response.json({result:{id:file.id,revision:trash.get(file.id)!.revision}});
+      }
+      case 'zo.file.purge':{
+        const file=trash.get(input.file_id);if(!file)return error('resource_not_found',404);
+        if(input.expected_revision!==file.revision)return error('conflict',409);
+        trash.delete(file.id);return Response.json({result:{job_id:'1'}});
+      }
+      case 'zo.file.restore':{
+        const file=trash.get(input.file_id);if(!file)return error('resource_not_found',404);
+        if(input.expected_revision!==file.revision||files.has(file.path))return error('conflict',409);
+        files.set(file.path,{...file,revision:file.revision+1});trash.delete(file.id);return Response.json({result:view(file.path)});
+      }
     }
     return error('unknown_action',404);
   }});
   const at=(path:string,base=BASE)=>`${base}/${path}`;
   return {server,files,trash,calls,credentials,folders,listInputs,gets,
+    beforeDelete(fn:(id:string)=>void){beforeDelete=fn;},denyCreate(){missingGrant=true;},get downloads(){return downloads;},
     expireUploadUrl(){expirePut=true;},loseUploadResponse(){losePutResponse=true;},
     blockUploadSave(value:boolean){blockUploadSave=value;},get putCount(){return putCount;},
     duringUpdate(run:()=>void){duringUpdate=run;},repeatPages(){repeatPages=true;},
@@ -265,7 +292,7 @@ test('a restarted host finalizes image bytes already uploaded after renewing an 
 test('a lost signed PUT response resumes a replacement at the original revision',()=>fixture(async f=>{
   let d=fresh();d=editVersion(d,d.versions[0].id,'First text.');
   await f.store.save(d);await link(f);await f.sync.run();
-  const text='Draft text. '.repeat(48000);
+  const text='Draft text. '.repeat(360000);
   await f.store.save(editVersion(d,d.versions[0].id,text));f.zo.loseUploadResponse();
   await f.sync.run();expect(f.sync.status().state).toBe('synced');
   expect(f.zo.putCount).toBe(1);expect(f.zo.text(`${f.zo.pkg(d.id)}/versions/v1.md`)).toBe(text);
@@ -295,6 +322,58 @@ test('a concurrent edit during upload is preserved until the next reconciliation
   expect(f.zo.text(`${f.zo.pkg(d.id)}/versions/v1.md`)).toBe('Concurrent Zo change.');
   await f.sync.run();expect(f.sync.status().state).toBe('synced');
   expect((await f.store.readAt(d.id,'live')).versions.map(v=>v.text)).toEqual(['Local change.','Concurrent Zo change.']);
+}));
+
+test('a late edit cancels a package delete and restores earlier files after restart',()=>fixture(async f=>{
+  let d=addVersion(written('Keep the first version.')).draft;
+  d=editVersion(d,d.versions[1].id,'Second version.');
+  await f.store.save(d);await link(f);await f.sync.run();
+  const folder=f.zo.pkg(d.id),path=`${folder}/versions/v2.md`,second=f.zo.id(path);
+  await f.store.delete(d.id);
+  f.zo.beforeDelete(id=>{if(id===second)f.zo.edit(path,'New writing in Zo.');});
+  await f.sync.run();
+  expect(f.sync.status().state).toBe('error');
+  expect(f.zo.trash.size).toBeGreaterThan(0);expect(f.zo.calls).not.toContain('zo.file.purge');
+  await f.sync.close();
+  const restarted=new ZoSync(f.root,f.store,{secrets:f.secrets,config:{authOrigin:f.zo.origin,apiOrigin:f.zo.origin},timers:false});
+  await restarted.initialize();await restarted.run();
+  expect(restarted.status().state).toBe('synced');expect(f.zo.trash.size).toBe(0);
+  expect((await f.store.readAt(d.id,'live')).versions.map(v=>v.text)).toEqual(['Keep the first version.','New writing in Zo.']);
+  await restarted.close();
+}));
+
+test('a version edited during deletion is restored to the local draft on reconciliation',()=>fixture(async f=>{
+  let d=addVersion(written('One.')).draft;d=editVersion(d,d.versions[1].id,'Two.');
+  await f.store.save(d);await link(f);await f.sync.run();
+  const path=`${f.zo.pkg(d.id)}/versions/v2.md`;
+  await f.store.save(deleteVersion(d,d.versions[1].id));
+  f.zo.beforeDelete(()=>f.zo.edit(path,'New remote text.'));
+  await f.sync.run();expect(f.sync.status().state).toBe('error');
+  await f.sync.run();expect(f.sync.status().state).toBe('synced');
+  expect((await f.store.readAt(d.id,'live')).versions.map(v=>v.text)).toEqual(['One.','New remote text.']);
+}));
+
+test('small text and images arrive inline while larger reads use a signed URL',()=>fixture(async f=>{
+  const d=written('Short text.');await f.store.save(d);
+  const media=await f.store.saveMedia(d.id,png,'image/png');
+  await link(f);await f.sync.run();
+  await secondMac(f,async mac=>{
+    await mac.sync.run();
+    expect((await mac.store.readAt(d.id,'live')).versions[0].text).toBe('Short text.');
+    expect(await readFile(join(mac.drafts,d.id+'.draft',media.src))).toEqual(Buffer.from(png));
+    expect(f.zo.downloads).toBe(0);
+    const text='Longer manuscript. '.repeat(35000),puts=f.zo.putCount;
+    await f.store.save(editVersion(d,d.versions[0].id,text));await f.sync.run();
+    expect(f.zo.putCount).toBe(puts);
+    await mac.sync.run();
+    expect((await mac.store.readAt(d.id,'live')).versions[0].text).toBe(text);
+    expect(f.zo.downloads).toBe(1);
+  });
+}));
+
+test('a workspace create denial identifies the missing action and scope',()=>fixture(async f=>{
+  await f.store.save(written('New draft.'));await link(f);f.zo.denyCreate();await f.sync.run();
+  expect(f.sync.status().message).toContain('zo.file.create on workspace wsp_test');
 }));
 
 test('full folder scans use hashes and reject repeated cursors',()=>fixture(async f=>{
@@ -356,7 +435,7 @@ test('a service account that can only add files says what access it needs',()=>f
   f.zo.builderOnly();
   d=editVersion(d,d.versions[0].id,'Two.');await f.store.save(d);
   const before=await snapshot(f.drafts);await f.sync.run();
-  expect(f.sync.status()).toMatchObject({state:'error',message:`Draft can’t save to ${BASE}. In Zo, give its service account edit access to that folder, then choose Sync now.`});
+  expect(f.sync.status()).toMatchObject({state:'error',message:`Draft can’t access ${BASE}. Check the folder and Draft’s Zo setup grants, then choose Sync now.`});
   expect(await snapshot(f.drafts)).toEqual(before);
 }));
 

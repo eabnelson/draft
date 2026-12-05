@@ -94,13 +94,13 @@ export class ZoAuth{
     }).finally(()=>{this.refreshing=undefined;});
     return this.refreshing;
   }
-  async workspaces():Promise<Workspace[]>{
-    const response=await this.fetch(`${this.config.apiOrigin}/zo-system-api/v1/session`,{headers:{Authorization:`Bearer ${await this.token()}`},signal:AbortSignal.timeout(15_000)});
+  async workspaces(accessToken?:string):Promise<Workspace[]>{
+    const response=await this.fetch(`${this.config.apiOrigin}/zo-system-api/v1/session`,{headers:{Authorization:`Bearer ${accessToken??await this.token()}`},signal:AbortSignal.timeout(15_000)});
     if(response.status===401)throw new SignInNeeded('Your Zo sign-in ended. Connect to Zo again.');
     if(!response.ok)throw Error('Draft could not read your Zo workspaces. Try again.');
     const result=await response.json();
     if(!Array.isArray(result.workspaces))throw Error('Zo did not return your workspaces.');
-    return result.workspaces.filter((w:Workspace)=>typeof w.workspace_id==='string'&&typeof w.name==='string'&&typeof w.subject?.type==='string');
+    return result.workspaces.filter((w:Workspace)=>typeof w?.workspace_id==='string'&&typeof w.name==='string'&&['user','service_account'].includes(w.subject?.type)&&typeof w.subject.id==='string'&&w.subject.id.length>0);
   }
   async disconnect(){
     this.cancel();this.enabled=false;this.access=undefined;

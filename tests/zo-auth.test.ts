@@ -37,7 +37,11 @@ async function fixture(run:(f:{root:string;secrets:MemorySecrets;auth:ZoAuth;syn
     }
     if(url.pathname.endsWith('/oauth/revoke')){revoked=true;revokedBy=new URLSearchParams(await request.text()).get('client_id')??'';return new Response(null,{status:200});}
     if(url.pathname.endsWith('/session'))return Response.json({workspaces:[{workspace_id:'wsp_a',name:'Studio',subject:{type:'service_account',id:'draft'}},{workspace_id:'wsp_b',name:'Personal',subject:{type:'user',id:'me'}}]});
-    if(url.pathname.endsWith('/invoke')){headers.push(request.headers.get('Zo-Workspace-Id')??'');return Response.json({result:{entries:[],next_cursor:null}});}
+    if(url.pathname.endsWith('/invoke')){
+      headers.push(request.headers.get('Zo-Workspace-Id')??'');
+      const {input}=await request.json() as {input:{path?:string}};
+      return Response.json({result:{folder:input.path?{id:`folder-${input.path}`}:undefined,entries:[],next_cursor:null}});
+    }
     return new Response(null,{status:404});
   }});
   const origin=`http://127.0.0.1:${server.port}`,config={authOrigin:origin,apiOrigin:origin};
@@ -76,6 +80,30 @@ test('callback refuses wrong state or issuer without consuming the valid respons
   expect((await fetch(callback(url,'https://wrong.example'))).status).toBe(400);
   expect(f.secrets.values.size).toBe(0);expect(f.sync.status().state).toBe('signing-in');
   expect((await fetch(callback(url,f.origin))).ok).toBe(true);expect(f.sync.status().state).toBe('choose-workspace');
+}));
+
+test('reconnect reuses revisions only for the same subject, workspace and folder ID',()=>fixture(async f=>{
+  const file={id:'file-a',revision:7,sha:'hash',size:10,mtime:1};
+  const path=join(f.root,'zo-sync.json'),base='/workspace/Writing';
+  const saved={schemaVersion:3,auth:'oauth',clientId:ZO_CLIENT_ID,workspaceId:'wsp_a',workspaceName:'Studio',
+    subject:{type:'service_account',id:'draft'},base,baseId:`folder-${base}`,files:{sample:file},connectedAt:'today'};
+  for(const [previous,workspace,folder,reuse] of [
+    [saved,'wsp_a',base,true],
+    [{...saved,subject:{type:'service_account',id:'other'}},'wsp_a',base,false],
+    [saved,'wsp_b',base,false],
+    [saved,'wsp_a','/workspace/Elsewhere',false],
+    [{...saved,baseId:'replaced-folder'},'wsp_a',base,false],
+  ] as const){
+    await writeFile(path,JSON.stringify(previous));await f.sync.initialize();
+    await fetch(callback(await f.login(),f.origin));
+    // Restart with the new credential must still wait for both selections.
+    await f.sync.initialize();expect(f.sync.status().state).toBe('choose-workspace');
+    await f.sync.chooseWorkspace(workspace);await f.sync.initialize();
+    expect(f.sync.status().state).toBe('choose-folder');
+    const status=await f.sync.chooseFolder(folder);
+    expect(status.identity).toBe(workspace==='wsp_a'?'Service account (draft)':'Personal account (me)');
+    expect(JSON.parse(await readFile(path,'utf8')).files).toEqual(reuse?{sample:file}:{});
+  }
 }));
 
 test('denied consent leaves drafts untouched and lets the person try again',()=>fixture(async f=>{
