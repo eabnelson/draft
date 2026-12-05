@@ -1194,6 +1194,7 @@ fn popover_placement() {
         let mut rt =
             App::new(ui::spec()).headless_runtime((width, height), rune::Env::new(false, 1.0));
         rt.update(|s, _| {
+            s.keyboard.zoom = 1.0;
             s.sidebar = true;
             s.preferences = false;
         });
@@ -1225,6 +1226,7 @@ fn popover_placement() {
         assert!(!rt.state.preferences);
         rt.update(|s, _| s.context = Some([width - 2.0, height - 2.0]));
         rt.frame(0.016);
+        rt.frame(0.032);
         let popup = rect(&rt, "editor-menu");
         assert!(
             popup[0] >= 8.0
@@ -1233,7 +1235,14 @@ fn popover_placement() {
                 && popup[3] <= height - 8.0,
             "A context menu near the bottom-right edge stays fully visible: {popup:?}"
         );
-        assert!(height - popup[3] <= 10.0, "stay close to the click");
+        let anchor = rect(&rt, "context-anchor");
+        // The click is clamped to an 8 pt inset. Allow a pixel for the flipped
+        // menu's independently rounded origin and measured text height.
+        assert!((anchor[1] - (height - 8.0)).abs() <= 1.0);
+        assert!(
+            (anchor[1] - popup[3] - 2.0).abs() <= 1.0,
+            "expected a 2 pt gap above the anchor at {width}x{height}: anchor={anchor:?}, popup={popup:?}"
+        );
         rt.update(|s, _| {
             s.context = None;
             s.sidebar = false;
