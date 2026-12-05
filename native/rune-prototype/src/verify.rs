@@ -552,6 +552,10 @@ fn tab_layout_stability() {
 
 fn shortcut_parity() {
     let mut rt = keyboard::app().headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    rt.update(|s, _| {
+        s.sidebar = true;
+        s.keyboard.zoom = 1.0;
+    });
     rt.frame(0.0);
     let count = rt.state.docs[rt.state.selected].versions.len();
     let copied = rt.state.docs[rt.state.selected].versions[rt.state.active_version()]
@@ -857,6 +861,11 @@ fn command(rt: &mut rune::Runtime<State>, key: char, shift: bool) {
 
 fn sidebar_context() {
     let mut rt = App::new(ui::spec()).headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    // Other scenarios persist their last window layout to the shared scratch profile.
+    rt.update(|s, _| {
+        s.sidebar = true;
+        s.keyboard.zoom = 1.0;
+    });
     rt.frame(0.0);
     let selected = rt.state.selected;
     let selected_id = rt.state.docs[selected].id().to_owned();
@@ -1531,7 +1540,7 @@ fn sync_page() {
     let home = std::env::var("HOME").unwrap_or_default();
     let (status, page) = show(
         &mut rt,
-        json!({"state":"synced","workspace":"MyCloud","folder":"/workspace/Draft","lastSynced":"2 minutes ago","local":format!("{home}/Library/Application Support/Draft Native/Drafts")}),
+        json!({"state":"synced","workspace":"MyCloud","folder":"/workspace/Draft","identity":"Service account (draft)","lastSynced":"2 minutes ago","local":format!("{home}/Library/Application Support/Draft Native/Drafts")}),
     );
     assert_eq!(
         status,
@@ -1539,6 +1548,7 @@ fn sync_page() {
     );
     for expected in [
         "Where your drafts are",
+        "Service account (draft)",
         "/workspace/Draft in the MyCloud workspace",
         "~/Library/Application Support/Draft Native/Drafts",
         "Sync now",
