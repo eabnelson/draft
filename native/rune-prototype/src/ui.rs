@@ -776,39 +776,43 @@ fn tab(s: &State, vi: usize, width: f32, dark: bool, p: design::Palette) -> El {
     let tw = time.len() as f32 * 5.8 + 20.0;
     let cw = count.len() as f32 * 5.8 + 20.0;
     let inset = if !s.sidebar && vi == 0 { 84.0 } else { 8.0 };
-    let title_width = (title.chars().count() as f32 * 6.3 + 26.0)
-        .clamp(48.0, 260.0)
-        .min((width - inset - 8.0 - tw - cw - 10.5).max(48.0));
+    let title_font = TextStyle::new(
+        12.5,
+        if vi == s.active_version() {
+            550.0
+        } else {
+            450.0
+        },
+    );
+    // Measure at the active weight so switching tabs never resizes the pill.
+    let measured = rune::text::measure(&title, &[], TextStyle::new(12.5, 550.0), None).0;
+    let max_title = (width - inset - 8.0 - tw - cw - 10.5).clamp(48.0, 520.0);
+    let title_width = ((measured + 1.0).ceil() + 26.0).clamp(48.0, max_title);
     let widths = [title_width, tw, cw];
     row()
-        .key(format!("tab-{}", v.id))
-        .role("tab")
-        .label(format!("Version {} · {title}", v.number))
-        .focus_selected(vi == s.active_version())
+        .key(format!("header-{}", v.id))
         .h(40.0)
         .w_full()
         .absolute(0.0, 0.0)
         .window_drag()
         .child(
             row()
+                .key(format!("tab-{}", v.id))
+                .role("tab")
+                .label(format!("Version {} · {title}", v.number))
+                .focus_selected(vi == s.active_version())
                 .absolute(inset, 6.0)
                 .h(28.0)
                 .gap(5.25)
                 .child(design::tab_surface(&widths, dark))
                 .child(
-                    row().w(title_width).h(28.0).px(13.0).center_y().child(
-                        text(&title)
-                            .font(TextStyle::new(
-                                12.5,
-                                if vi == s.active_version() {
-                                    550.0
-                                } else {
-                                    450.0
-                                },
-                            ))
-                            .color(p.text)
-                            .truncate(),
-                    ),
+                    row()
+                        .key(format!("version-title-{}", v.id))
+                        .w(title_width)
+                        .h(28.0)
+                        .px(13.0)
+                        .center_y()
+                        .child(text(&title).font(title_font).color(p.text).truncate()),
                 )
                 .child(
                     row()
@@ -825,15 +829,15 @@ fn tab(s: &State, vi: usize, width: f32, dark: bool, p: design::Palette) -> El {
                             .font(TextStyle::new(11.5, 400.0))
                             .color(p.muted),
                     ),
-                ),
+                )
+                .on_press(move |s: &mut State| {
+                    s.keyboard.navigation += 1;
+                    s.focus(vi);
+                })
+                .on_secondary_press(move |s: &mut State, point, _| {
+                    items::open(s, s.selected, Some(vi), [point.x, point.y]);
+                }),
         )
-        .on_press(move |s: &mut State| {
-            s.keyboard.navigation += 1;
-            s.focus(vi);
-        })
-        .on_secondary_press(move |s: &mut State, point, _| {
-            items::open(s, s.selected, Some(vi), [point.x, point.y]);
-        })
 }
 fn column(s: &State, vi: usize, width: f32, dark: bool, p: design::Palette, cx: &Cx<State>) -> El {
     let di = s.selected;
@@ -1214,6 +1218,73 @@ pub(super) fn footer(s: &State, dark: bool, p: design::Palette) -> El {
     }
     row().w_full().h(52.0).px(12.0).center_y().child(controls)
 }
+pub(super) struct ColumnDrag {
+    divider: String,
+    left: usize,
+    start_widths: Vec<(String, f32)>,
+    total: f32,
+    min_col: f32,
+}
+fn min_column_width(writing_width: f32, count: usize) -> f32 {
+    if count <= 1 {
+        return writing_width.max(1.0);
+    }
+    let base = ((writing_width - 1.0) / 2.0).max(1.0);
+    240.0_f32.min(base * 0.7).max(1.0)
+}
+fn column_widths(s: &State, open: &[usize], writing_width: f32) -> Vec<f32> {
+    let count = open.len();
+    if count <= 1 {
+        return vec![writing_width.max(1.0)];
+    }
+    let base = ((writing_width - 1.0) / 2.0).max(1.0);
+    let total = base * count as f32;
+    let min_col = min_column_width(writing_width, count);
+    let d = &s.docs[s.selected];
+    let weights: Vec<f32> = open
+        .iter()
+        .map(|&vi| {
+            s.column_widths
+                .get(&d.versions[vi].id)
+                .copied()
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .unwrap_or(1.0)
+        })
+        .collect();
+    let mut widths = vec![0.0_f32; count];
+    let mut fixed = vec![false; count];
+    let mut remaining = total;
+    loop {
+        let weight_sum: f32 = weights
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !fixed[*i])
+            .map(|(_, &w)| w)
+            .sum();
+        if weight_sum <= 0.0 {
+            break;
+        }
+        let mut clamped = false;
+        for i in 0..count {
+            if fixed[i] {
+                continue;
+            }
+            let w = remaining * (weights[i] / weight_sum);
+            if w < min_col {
+                widths[i] = min_col;
+                fixed[i] = true;
+                remaining -= min_col;
+                clamped = true;
+            } else {
+                widths[i] = w;
+            }
+        }
+        if !clamped {
+            break;
+        }
+    }
+    widths
+}
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = if s.follow_theme {
         cx.system_dark()
@@ -1227,20 +1298,120 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let side = if s.sidebar { side } else { 0.0 };
     let open = s.docs[s.selected].open_versions();
     let count = open.len();
-    let visible = count.clamp(1, 2);
     // Reserve the sidebar edge and the separators before sizing the columns.
     // Otherwise selecting an already-visible tab reveals a 1–2pt overflow.
-    let dividers = if s.sidebar { 1.0 } else { 0.0 } + (visible - 1) as f32;
-    let column_width = (width - side - dividers) / visible as f32;
+    let writing_width = (width - side - if s.sidebar { 1.0 } else { 0.0 }).max(1.0);
+    let col_widths = column_widths(s, &open, writing_width);
+    let total_columns: f32 = col_widths.iter().sum();
+    let min_col = min_column_width(writing_width, count);
     let mut columns = row()
-        .w(column_width * count as f32 + count.saturating_sub(1) as f32)
+        .w(total_columns + count.saturating_sub(1) as f32)
         .h_full()
         .min_h(0.0);
-    for (n, vi) in open.into_iter().enumerate() {
+    for (n, (&vi, &col_w)) in open.iter().zip(&col_widths).enumerate() {
         if n > 0 {
             columns = columns.child(el().w(1.0).h_full().fill(p.line));
         }
-        columns = columns.child(column(s, vi, column_width, dark, p, cx));
+        columns = columns.child(column(s, vi, col_w, dark, p, cx));
+    }
+    if count > 1 {
+        let d = &s.docs[s.selected];
+        let snapshot_widths: Vec<(String, f32)> = open
+            .iter()
+            .zip(&col_widths)
+            .map(|(&vi, &w)| (d.versions[vi].id.clone(), w))
+            .collect();
+        let open_ids: Vec<String> = snapshot_widths.iter().map(|(id, _)| id.clone()).collect();
+        let mut x = 0.0_f32;
+        for n in 1..count {
+            x += col_widths[n - 1];
+            let left_v = &d.versions[open[n - 1]];
+            let right_v = &d.versions[open[n]];
+            let key = format!("column-divider-{}-{}", left_v.id, right_v.id);
+            let is_dragging = s
+                .column_drag
+                .as_ref()
+                .is_some_and(|active| active.divider == key);
+            let divider_key = key.clone();
+            let left_index = n - 1;
+            let start_snapshot = snapshot_widths.clone();
+            let reset_ids = open_ids.clone();
+            columns = columns.child(
+                el().key(key)
+                    .role("separator")
+                    .label(format!(
+                        "Resize versions {} and {}",
+                        left_v.number, right_v.number
+                    ))
+                    .absolute(x - 4.0, 0.0)
+                    .w(9.0)
+                    .h_full()
+                    .cursor(rune::Cursor::ResizeColumn)
+                    .child(
+                        el().absolute(4.0, 0.0)
+                            .w(1.0)
+                            .h_full()
+                            .fill(if is_dragging {
+                                p.text.alpha(0.22)
+                            } else {
+                                Color::TRANSPARENT
+                            }),
+                    )
+                    .on_drag(move |s: &mut State, drag, _| match drag.phase {
+                        rune::Phase::Down => {
+                            if drag.clicks >= 2 {
+                                for id in &reset_ids {
+                                    s.column_widths.remove(id);
+                                }
+                                s.column_drag = None;
+                            } else {
+                                s.column_drag = Some(ColumnDrag {
+                                    divider: divider_key.clone(),
+                                    left: left_index,
+                                    start_widths: start_snapshot.clone(),
+                                    total: total_columns,
+                                    min_col,
+                                });
+                            }
+                        }
+                        rune::Phase::Move => {
+                            if let Some(active) = &s.column_drag
+                                && active.divider == divider_key
+                                && active.total > 0.0
+                            {
+                                let delta = drag.dx / s.keyboard.zoom;
+                                let n_cols = active.start_widths.len() as f32;
+                                let left_start = active.start_widths[active.left].1;
+                                let right_start = active.start_widths[active.left + 1].1;
+                                let pair_total = left_start + right_start;
+                                let min = active.min_col.min(pair_total * 0.5);
+                                let next_left = (left_start + delta).clamp(min, pair_total - min);
+                                let next_right = pair_total - next_left;
+                                for (idx, (id, w)) in active.start_widths.iter().enumerate() {
+                                    let target = if idx == active.left {
+                                        next_left
+                                    } else if idx == active.left + 1 {
+                                        next_right
+                                    } else {
+                                        *w
+                                    };
+                                    s.column_widths
+                                        .insert(id.clone(), target / active.total * n_cols);
+                                }
+                            }
+                        }
+                        rune::Phase::Up => {
+                            if s.column_drag
+                                .as_ref()
+                                .is_some_and(|active| active.divider == divider_key)
+                            {
+                                s.column_drag = None;
+                            }
+                        }
+                    }),
+            );
+            x += 1.0;
+        }
     }
     let mut content = row().key("draft-content").w_full().h_full().min_h(0.0);
     if s.sidebar {

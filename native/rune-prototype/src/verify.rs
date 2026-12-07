@@ -35,6 +35,9 @@ pub fn run() {
     interactions();
     tab_shortcuts();
     tab_layout_stability();
+    tab_title_width();
+    window_drag_top_bar();
+    column_resize();
     caret_blink();
     feature_caret();
     popover_placement();
@@ -547,6 +550,299 @@ fn tab_layout_stability() {
     }
     println!(
         "PASS visible tab positions remain fixed while switching at three window widths, with/without the sidebar, and at two zoom levels"
+    );
+}
+
+fn tab_title_width() {
+    let mut rt = App::new(ui::spec()).headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    let di = rt
+        .state
+        .docs
+        .iter()
+        .position(|d| d.open_versions().len() > 1)
+        .unwrap();
+    let long = "Final draft for the autumn release notes and launch checklist";
+    let wide = "WWWWWWWWWWWWWWWWWWWWWWWW";
+    let huge = "A very long opening sentence that keeps going well beyond a single tab bubble so the layout still has to cap it neatly inside the column width without spilling past the counters";
+
+    let measure_title = |rt: &mut rune::Runtime<State>, single_column: bool, name: &str| {
+        rt.update(|s, _| {
+            s.selected = di;
+            s.sidebar = true;
+            s.keyboard.zoom = 1.0;
+            let hidden = if single_column {
+                s.docs[di]
+                    .versions
+                    .iter()
+                    .skip(1)
+                    .map(|v| json!(v.id))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            s.docs[di].raw["hiddenVersions"] = json!(hidden);
+            s.docs[di].raw["versions"][0]["name"] = json!(name);
+            s.focus(0);
+        });
+        rt.frame(0.0);
+        let id = rt.state.docs[di].versions[0].id.clone();
+        let tab = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("header-{id}")))
+            .unwrap()
+            .rect;
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("version-title-{id}")))
+            .unwrap()
+            .rect;
+        let count = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("count-0"))
+            .unwrap()
+            .rect;
+        (tab, title, count)
+    };
+
+    let (_, long_rect, _) = measure_title(&mut rt, true, long);
+    let long_measured = rune::text::measure(long, &[], TextStyle::new(12.5, 550.0), None).0;
+    assert!(
+        long_rect[2] > 320.0 && long_rect[2] >= long_measured + 26.0,
+        "long tab name should fit past the old 260pt cap: rect={long_rect:?}, measured={long_measured}"
+    );
+
+    let (_, wide_rect, _) = measure_title(&mut rt, true, wide);
+    let wide_measured = rune::text::measure(wide, &[], TextStyle::new(12.5, 550.0), None).0;
+    assert!(
+        wide_rect[2] >= wide_measured + 26.0,
+        "wide glyphs must not be cut off by a per-character estimate: rect={wide_rect:?}, measured={wide_measured}"
+    );
+
+    let (tab_rect, huge_rect, count_rect) = measure_title(&mut rt, true, huge);
+    assert!(
+        (huge_rect[2] - 520.0).abs() < 0.5,
+        "very long tab names cap at 520pt in a wide column: rect={huge_rect:?}"
+    );
+    assert!(
+        count_rect[0] + count_rect[2] <= tab_rect[0] + tab_rect[2],
+        "tab counters must stay inside the column: tab={tab_rect:?}, count={count_rect:?}"
+    );
+
+    let (split_tab, split_title, split_count) = measure_title(&mut rt, false, huge);
+    assert!(
+        split_title[2] > 260.0 && split_title[2] < 520.0,
+        "split-column tab name should use available column width past 260pt: rect={split_title:?}"
+    );
+    assert!(
+        split_count[0] + split_count[2] <= split_tab[0] + split_tab[2],
+        "split-column tab counters must stay inside the column: tab={split_tab:?}, count={split_count:?}"
+    );
+    println!(
+        "PASS tab names measure actual text width, expand up to 520pt, and stay bounded in split columns"
+    );
+}
+
+fn window_drag_top_bar() {
+    let mut rt = App::new(ui::spec()).headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    let di = rt
+        .state
+        .docs
+        .iter()
+        .position(|d| d.open_versions().len() > 1)
+        .unwrap();
+    rt.update(|s, _| {
+        s.selected = di;
+        s.sidebar = true;
+        s.keyboard.zoom = 1.0;
+        s.focus(0);
+    });
+    rt.frame(0.0);
+
+    let first_id = rt.state.docs[di].versions[0].id.clone();
+    let second_id = rt.state.docs[di].versions[1].id.clone();
+    let header = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("header-{first_id}")))
+        .unwrap()
+        .rect;
+    let first_pill = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("tab-{first_id}")))
+        .unwrap()
+        .rect;
+    let second_pill = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("tab-{second_id}")))
+        .unwrap()
+        .rect;
+
+    // Dragging the empty top bar to the right of the tab pill moves the window.
+    let drag_x = header[0] + header[2] - 24.0;
+    assert!(
+        drag_x > first_pill[0] + first_pill[2] + 8.0,
+        "header must have open drag room beside the tab pill: header={header:?}, pill={first_pill:?}"
+    );
+    let _ = rt.take_titlebar_action();
+    rt.pointer_down(drag_x, 20.0);
+    rt.pointer_move(drag_x + 12.0, 20.0);
+    assert_eq!(
+        rt.take_titlebar_action(),
+        Some(rune::TitlebarAction::Drag),
+        "dragging the top bar beside a tab must move the window"
+    );
+    rt.pointer_up(drag_x + 12.0, 20.0);
+    rt.frame(0.016);
+
+    // Dragging the top of the sidebar also moves the window.
+    rt.pointer_down(180.0, 20.0);
+    rt.pointer_move(192.0, 20.0);
+    assert_eq!(
+        rt.take_titlebar_action(),
+        Some(rune::TitlebarAction::Drag),
+        "dragging the top of the sidebar must move the window"
+    );
+    rt.pointer_up(192.0, 20.0);
+    rt.frame(0.016);
+
+    // Clicking a tab pill switches versions instead of starting a window drag.
+    let pill_x = second_pill[0] + second_pill[2] * 0.5;
+    let pill_y = second_pill[1] + second_pill[3] * 0.5;
+    rt.pointer_down(pill_x, pill_y);
+    assert_eq!(
+        rt.take_titlebar_action(),
+        None,
+        "pressing a tab pill must not start a window drag"
+    );
+    rt.pointer_up(pill_x, pill_y);
+    rt.frame(0.016);
+    assert_eq!(
+        rt.state.active_version(),
+        1,
+        "clicking the second tab pill must focus version 2"
+    );
+    println!(
+        "PASS top bar drags the window across sidebar and writing columns while tab pills switch versions"
+    );
+}
+
+fn column_resize() {
+    let mut rt = App::new(ui::spec()).headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    let di = rt
+        .state
+        .docs
+        .iter()
+        .position(|d| d.open_versions().len() > 1)
+        .unwrap();
+    rt.update(|s, _| {
+        s.selected = di;
+        s.sidebar = true;
+        s.keyboard.zoom = 1.0;
+        s.docs[di].raw["versions"][0]["name"] =
+            json!("A long tab name that expands when its column grows wider across the split");
+        s.focus(0);
+    });
+    rt.frame(0.0);
+
+    let left_id = rt.state.docs[di].versions[0].id.clone();
+    let right_id = rt.state.docs[di].versions[1].id.clone();
+    let divider_key = format!("column-divider-{left_id}-{right_id}");
+    let find_rect = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("Missing {key}"))
+            .rect
+    };
+
+    let left_before = find_rect(&rt, &format!("version-{left_id}"));
+    let right_before = find_rect(&rt, &format!("version-{right_id}"));
+    let title_before = find_rect(&rt, &format!("version-title-{left_id}"));
+    let divider = find_rect(&rt, &divider_key);
+    let start_x = divider[0] + divider[2] * 0.5;
+    let start_y = 200.0;
+
+    // Dragging the divider right widens the left tab and narrows the right tab.
+    rt.pointer_down(start_x, start_y);
+    rt.frame(0.016);
+    rt.pointer_move(start_x + 120.0, start_y);
+    rt.frame(0.016);
+    rt.pointer_up(start_x + 120.0, start_y);
+    rt.frame(0.016);
+
+    let left_after = find_rect(&rt, &format!("version-{left_id}"));
+    let right_after = find_rect(&rt, &format!("version-{right_id}"));
+    let title_after = find_rect(&rt, &format!("version-title-{left_id}"));
+    assert!(
+        (left_after[2] - (left_before[2] + 120.0)).abs() < 1.5,
+        "dragging divider +120pt must widen left column: before={left_before:?}, after={left_after:?}"
+    );
+    assert!(
+        (right_after[2] - (right_before[2] - 120.0)).abs() < 1.5,
+        "dragging divider +120pt must narrow right column by the same amount: before={right_before:?}, after={right_after:?}"
+    );
+    assert!(
+        title_after[2] > title_before[2] + 80.0,
+        "widening a column lets its tab title expand: before={title_before:?}, after={title_after:?}"
+    );
+    assert!(
+        right_after[0] + right_after[2] <= 1280.05,
+        "resized columns must not overflow the viewport: right={right_after:?}"
+    );
+
+    // Persisted session snapshot captures the resized column weights.
+    let saved = session::snapshot(&rt.state);
+    let json = serde_json::to_value(&saved).unwrap();
+    assert!(
+        json["columns"][&left_id].as_f64().unwrap() > json["columns"][&right_id].as_f64().unwrap(),
+        "session snapshot must persist resized column proportions: {json}"
+    );
+
+    // Dragging far past the edge clamps cleanly at the minimum column width.
+    let divider_now = find_rect(&rt, &divider_key);
+    let cx = divider_now[0] + divider_now[2] * 0.5;
+    rt.pointer_down(cx, start_y);
+    rt.frame(0.016);
+    rt.pointer_move(cx + 800.0, start_y);
+    rt.frame(0.016);
+    rt.pointer_up(cx + 800.0, start_y);
+    rt.frame(0.016);
+    let right_clamped = find_rect(&rt, &format!("version-{right_id}"));
+    assert!(
+        (right_clamped[2] - 240.0).abs() < 1.5,
+        "column width must clamp to its minimum 240pt: left_before={left_before:?}, left_after={left_after:?}, divider_now={divider_now:?}, right_clamped={right_clamped:?}, widths={:?}",
+        rt.state.column_widths
+    );
+
+    // Double-clicking the divider resets both columns to equal widths.
+    let divider_reset = find_rect(&rt, &divider_key);
+    let rx = divider_reset[0] + divider_reset[2] * 0.5;
+    rt.pointer_down(rx, start_y);
+    rt.pointer_up(rx, start_y);
+    rt.frame(0.05);
+    rt.pointer_down(rx, start_y);
+    rt.pointer_up(rx, start_y);
+    for _ in 0..20 {
+        rt.frame(0.05);
+    }
+    assert!(
+        rt.state.column_widths.is_empty(),
+        "double-clicking the divider must clear custom column widths: {:?}",
+        rt.state.column_widths
+    );
+    let left_reset = find_rect(&rt, &format!("version-{left_id}"));
+    let right_reset = find_rect(&rt, &format!("version-{right_id}"));
+    assert!(
+        (left_reset[2] - right_reset[2]).abs() < 1.0,
+        "double-clicking the divider must reset columns to equal width: left={left_reset:?}, right={right_reset:?}"
+    );
+    println!(
+        "PASS column dividers resize tabs smoothly, clamp to minimum width, persist in session, and reset on double-click"
     );
 }
 
@@ -1211,7 +1507,7 @@ fn popover_placement() {
         let gear = rect(&rt, "settings");
         let first = rt.state.docs[rt.state.selected].open_versions()[0];
         let version = rt.state.docs[rt.state.selected].versions[first].id.clone();
-        let writing_header = rect(&rt, &format!("tab-{version}"));
+        let writing_header = rect(&rt, &format!("header-{version}"));
         click(&mut rt, "settings");
         assert!(rt.state.preferences);
         let back = rect(&rt, "settings-back");

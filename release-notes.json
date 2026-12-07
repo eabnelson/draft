@@ -25,5 +25,9 @@
   {
     "title": "New frosted-glass app icon and menu bar mark",
     "details": "Replaces the highlight-and-squiggle artwork with the Balanced Tall frosted-glass D mark across the macOS/Linux app icons, menu bar template, website header, and Open Graph image and video previews."
+  },
+  {
+    "title": "Longer tab names, resizable tabs, and top-bar window dragging",
+    "details": "Tab titles measure actual text width and expand up to 520pt/px instead of cutting off at 260pt/px. Native split tabs now have draggable dividers that persist widths across restarts and reset on double-click, and the top bar outside tab pills drags the window again."
   }
 ]

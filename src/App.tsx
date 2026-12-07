@@ -21,13 +21,12 @@ const Neck=()=><span className="version-tab-neck" aria-hidden="true"/>;
 function VersionTab({version,selection,renaming,onRename}:{version:Version;selection:string;renaming:boolean;onRename:(name:string|null)=>void}){
   const source=selection||version.text,name=versionTitle(version),title=name||'Untitled';
   const count=`${characters(source)} char`,time=shortReadingTime(proseWords(source))||'1s';
-  // Match the point widths in the native tab. Only the title shrinks in a narrow column.
-  const titleWidth=Math.min(260, Math.max(48, [...title].length * 6.3 + 26));
+  // Match the native tab: let the title fit its text up to max-width, shrinking only in a narrow column.
   const counter=(label:string)=><span className="version-tab-bubble version-tab-meta" style={{width:label.length * 5.8 + 20}}>{label}</span>;
   return <>
     <span className="tab-shadow" aria-hidden="true"/>
-    {renaming?<span className="version-tab-bubble version-tab-title is-renaming" style={{width:titleWidth}}><NameField className="version-rename" label={`Name version ${version.number}`} initial={name} onDone={onRename}/></span>:
-      <Marquee className="version-tab-bubble version-tab-title" width={titleWidth} text={title}/>}
+    {renaming?<span className="version-tab-bubble version-tab-title is-renaming"><NameField className="version-rename" label={`Name version ${version.number}`} initial={name} onDone={onRename}/></span>:
+      <Marquee className="version-tab-bubble version-tab-title" text={title}/>}
     <Neck/>{counter(time)}
     <Neck/>{counter(count)}
   </>;

@@ -216,7 +216,7 @@
 .version-tab-bubble{flex:none;display:flex;align-items:center;height:28px;padding:0 10px;border-radius:8px;color:var(--muted-foreground);white-space:nowrap;
   background:var(--glass);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);transition:background-color .12s}
 .version-column.is-active .version-tab-bubble{color:var(--foreground)}
-.version-tab-title{flex:0 1 auto;min-width:48px;max-width:260px;padding:0 13px;font-size:12.5px;font-weight:550;text-overflow:ellipsis}
+.version-tab-title{flex:0 1 auto;min-width:48px;max-width:520px;padding:0 13px;font-size:12.5px;font-weight:550;text-overflow:ellipsis}
 .version-tab-neck{flex:none;width:5.25px;height:28px;margin:0;background:var(--glass);transition:background-color .12s;
   -webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);
   /* The bridge between bubbles, as wide as Studio Four's 6px at Draft's 7/8 scale. Inside a tab,
@@ -278,7 +278,7 @@ html,body{height:100%;overflow:clip;overscroll-behavior:none}
 /* Naming a version right in its tab */
 /* Renaming is just editing the text in place: no ring or box, and the field is as wide as the name. */
 .version-tab-title.is-renaming{padding:0 13px;box-shadow:none!important;outline:none!important}
-.version-rename{width:200px;min-width:0;max-width:260px;padding:0;margin:0;border:0;border-radius:0;outline:0!important;box-shadow:none!important;background:none;font:inherit;font-size:12.5px;font-weight:550;line-height:inherit;color:var(--foreground);-webkit-appearance:none;appearance:none}
+.version-rename{width:200px;min-width:0;max-width:520px;padding:0;margin:0;border:0;border-radius:0;outline:0!important;box-shadow:none!important;background:none;font:inherit;font-size:12.5px;font-weight:550;line-height:inherit;color:var(--foreground);-webkit-appearance:none;appearance:none}
 @supports (field-sizing:content){.version-rename{width:auto;min-width:1ch;field-sizing:content}}
 
 /* No scrollbars anywhere; everything still scrolls with the trackpad, wheel and keyboard. */

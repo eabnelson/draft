@@ -21,9 +21,9 @@ function preview(d:Draft){
   return lines.filter(Boolean).join(' ').replace(/\s+/g,' ').slice(0,240);
 }
 // A title that is too long is cut off; hovering scrolls it on a loop so you can read all of it.
-export function Marquee({text,className,width}:{text:string;className:string;width?:number}){
+export function Marquee({text,className}:{text:string;className:string}){
   const clip=useRef<HTMLSpanElement>(null),[loop,setLoop]=useState<number|null>(null);
-  return <span className={className} style={width===undefined?undefined:{width}} onMouseEnter={()=>{const el=clip.current;if(el&&el.scrollWidth>el.clientWidth+1)setLoop(el.scrollWidth);}} onMouseLeave={()=>setLoop(null)}>
+  return <span className={className} onMouseEnter={()=>{const el=clip.current;if(el&&el.scrollWidth>el.clientWidth+1)setLoop(el.scrollWidth);}} onMouseLeave={()=>setLoop(null)}>
     <span className="marquee-clip" ref={clip}>{loop===null?text:<span className="marquee" style={{animationDuration:`${Math.max(4,loop/35)}s`}}><span>{text}</span><span aria-hidden="true">{text}</span></span>}</span>
   </span>;
 }

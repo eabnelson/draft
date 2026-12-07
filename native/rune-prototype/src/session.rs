@@ -19,6 +19,7 @@ pub struct Saved {
     viewing: HashMap<String, String>,
     selections: HashMap<String, [usize; 2]>,
     scrolls: HashMap<String, [f32; 2]>,
+    columns: HashMap<String, f32>,
 }
 impl Default for Saved {
     fn default() -> Self {
@@ -34,6 +35,7 @@ impl Default for Saved {
             viewing: HashMap::new(),
             selections: HashMap::new(),
             scrolls: HashMap::new(),
+            columns: HashMap::new(),
         }
     }
 }
@@ -65,6 +67,11 @@ pub fn load(s: &mut State) {
         s.keyboard.zoom = saved.zoom;
     }
     s.keyboard.viewing = saved.viewing;
+    s.column_widths = saved
+        .columns
+        .into_iter()
+        .filter(|(_, w)| w.is_finite() && *w > 0.0)
+        .collect();
     for d in &mut s.docs {
         for v in &mut d.versions {
             if let Some(&selection) = saved.selections.get(&v.id) {
@@ -117,6 +124,7 @@ pub fn snapshot(s: &State) -> Saved {
             .iter()
             .map(|(key, value)| (key.clone(), value.get()))
             .collect(),
+        columns: s.column_widths.clone(),
     }
 }
 pub fn watch(s: &State, key: &str, surface: El) -> El {
