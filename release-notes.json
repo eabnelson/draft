@@ -21,5 +21,9 @@
   {
     "title": "The Features box shows a blinking cursor while you type",
     "details": "caret::poll in native/rune-prototype/src/caret.rs now tracks the feature-request field on Settings › Features."
+  },
+  {
+    "title": "New frosted-glass app icon and menu bar mark",
+    "details": "Replaces the highlight-and-squiggle artwork with the Balanced Tall frosted-glass D mark across the macOS/Linux app icons, menu bar template, website header, and Open Graph image and video previews."
   }
 ]

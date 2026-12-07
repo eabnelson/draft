@@ -5,7 +5,7 @@
 import {EditorView} from '@codemirror/view';
 import {TOUR} from './store';
 
-export const OPENING='Write messy. Shape it later.';
+export const OPENING='My custom writing app';
 const ease=(t:number)=>t*t*(3-2*t);
 type Point={x:number;y:number};
 
