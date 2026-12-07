@@ -11,10 +11,14 @@ html,body,#root{height:100%;margin:0;overflow:hidden}
 .tour-caret{position:fixed;left:0;top:0;width:1.5px;min-height:14px;background:var(--foreground);pointer-events:none;z-index:40;animation:tour-caret 1s step-end infinite;will-change:transform}
 .tour-is-typing .cm-cursorLayer{visibility:hidden!important}
 @keyframes tour-caret{0%,55%{opacity:1}56%,100%{opacity:0}}
-/* The shortcut being pressed, as a glass chip at the bottom of the window. */
-.tour-keys{position:fixed;left:50%;bottom:28px;z-index:60;display:flex;align-items:center;gap:6px;padding:8px 14px 8px 9px;border-radius:12px;font-size:13px;color:#303030;
-  background:rgba(255,255,255,.72);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);box-shadow:0 8px 30px #0000001a,inset 0 0 0 1px #ffffffb3;
-  opacity:0;transform:translate(-50%,8px);transition:opacity .25s,transform .25s;pointer-events:none}
-.tour-keys.is-shown{opacity:1;transform:translate(-50%,0)}
-.tour-keys span{margin-left:4px;color:#555}
-@media(prefers-reduced-motion:reduce){.tour-caret{animation:none}.tour-keys{transition:none}}
+/* The shortcut being pressed, or live Zo Cloud sync toast, as a glass chip at the bottom of the window. */
+.tour-keys,.tour-sync-chip{position:fixed;left:50%;bottom:24px;z-index:60;display:flex;align-items:center;gap:6px;padding:7px 14px 7px 9px;border-radius:12px;font-size:12.5px;color:#303030;
+  background:rgba(255,255,255,.8);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);box-shadow:0 8px 30px #0000001a,inset 0 0 0 1px #ffffffb3;
+  opacity:0;transform:translate(-50%,8px);transition:opacity .22s,transform .22s;pointer-events:none}
+.tour-sync-chip{padding:8px 14px;gap:8px;font-weight:500}
+.tour-sync-chip svg{flex:none;color:#3e7753}
+.tour-keys.is-shown,.tour-sync-chip.is-shown{opacity:1;transform:translate(-50%,0)}
+.tour-keys span,.tour-sync-chip small{margin-left:3px;color:#555;font-weight:400;font-size:12px}
+.dark .tour-keys,.dark .tour-sync-chip{background:rgba(36,39,45,.86);color:#e4e5e8;box-shadow:0 8px 30px #00000044,inset 0 0 0 1px #ffffff26}
+.dark .tour-keys span,.dark .tour-sync-chip small{color:#a8acb5}
+@media(prefers-reduced-motion:reduce){.tour-caret{animation:none}.tour-keys,.tour-sync-chip{transition:none}}

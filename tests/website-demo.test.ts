@@ -1,9 +1,10 @@
 import {expect,test} from 'bun:test';
 import {DemoStore,TOUR,GOAL_FEATURE} from '../website/demo/store';
 import type {FeaturesState} from '../desktop/types';
+import type {SyncStatus} from '../desktop/zo-sync';
 import {walkthroughLayout,fitWalkthrough} from '../website/layout';
 import {inboxOrder,openVersions,proseWords,IDEA_WORDS,SUMMARY_WORDS,needsSummary,stage} from '../src/model';
-import type {Library} from '../src/client';
+import type {Library,LibraryChange} from '../src/client';
 
 test('the walkthrough starts from a believable library with one draft open in two versions',async()=>{
   const store=new DemoStore();store.reset();
@@ -11,7 +12,12 @@ test('the walkthrough starts from a believable library with one draft open in tw
   expect(library.drafts).toHaveLength(4);
   const open=library.drafts.find(d=>d.id===library.active)!;
   expect(inboxOrder(library.drafts)[0].id).toBe(open.id);
-  expect(await store.api('/api/library/changes')).toEqual({seq:0,changes:[],archived:0});
+  const changes=await store.api('/api/library/changes?since=0') as {seq:number;changes:LibraryChange[];archived:number;sync:SyncStatus};
+  expect(changes.seq).toBe(0);
+  expect(changes.changes).toEqual([]);
+  expect(changes.archived).toBe(0);
+  expect(changes.sync.workspace).toBe(TOUR.zoWorkspace);
+  expect(changes.sync.folder).toBe(TOUR.zoFolder);
   expect(openVersions(open)).toHaveLength(2);
   expect(library.drafts.map(stage).sort()).toEqual(['drafting','idea','live','ready']);
   // The seeded drafts already have their summaries, so the stand-in AI only writes one for the tour's draft.
@@ -36,10 +42,31 @@ test('the stand-in server saves drafts in memory and answers the AI with canned 
   await expect(store.api('/api/drafts/delete',{id:draft.id})).rejects.toThrow('Mac app');
 });
 
-test('the walkthrough window keeps the desktop size and scales to fit',()=>{
+test('the walkthrough frames the desktop window inside a 16:10 Mac screen and scales to fit',()=>{
   const layout=walkthroughLayout(390,844,true);
-  expect(layout).toEqual({id:'desktop',width:1152,height:720});
-  expect(fitWalkthrough(576,720,layout)).toEqual({scale:.5,width:576,height:360});
+  expect(layout).toEqual({id:'desktop',width:1280,height:800,window:{x:64,y:44,width:1152,height:720}});
+  expect(fitWalkthrough(640,800,layout)).toEqual({scale:.5,width:640,height:400});
+});
+
+test('the walkthrough simulates Zo Cloud auto-sync and live incoming drafts',async()=>{
+  const store=new DemoStore();store.reset();
+  expect((await store.api('/api/sync') as SyncStatus).state).toBe('synced');
+  store.startSync(1);
+  expect((await store.api('/api/sync') as SyncStatus)).toMatchObject({state:'syncing',pending:1,workspace:TOUR.zoWorkspace,folder:TOUR.zoFolder});
+  store.finishSync();
+  expect((await store.api('/api/sync') as SyncStatus).state).toBe('synced');
+
+  const remote=store.receiveRemoteDraft();
+  expect(remote.title).toBe(TOUR.remoteTitle);
+  expect(needsSummary(remote)).toBe(false);
+  const feed=await store.api('/api/library/changes?since=0') as {seq:number;changes:LibraryChange[];archived:number;sync:SyncStatus};
+  expect(feed.seq).toBe(1);
+  expect(feed.changes).toHaveLength(1);
+  expect(feed.changes[0].draft?.title).toBe(TOUR.remoteTitle);
+  const caughtUp=await store.api('/api/library/changes?since=1') as {seq:number;changes:LibraryChange[]};
+  expect(caughtUp.changes).toEqual([]);
+  store.reset();
+  expect((await store.api('/api/library/changes?since=0') as {seq:number;changes:LibraryChange[]}).changes).toEqual([]);
 });
 
 test('the walkthrough asks for a feature, builds it, and restarts into it',async()=>{

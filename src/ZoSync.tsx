@@ -12,7 +12,7 @@ export function useSyncStatus(enabled=true){
   useEffect(()=>{
     if(!enabled)return;
     let live=true;const read=()=>void api<SyncStatus>('/api/sync').then(value=>{if(live)setStatus(value);}).catch(()=>{});
-    read();const timer=setInterval(read,1500);return()=>{live=false;clearInterval(timer);};
+    read();const timer=setInterval(read,1500);window.addEventListener('draft:sync-refresh',read);return()=>{live=false;clearInterval(timer);window.removeEventListener('draft:sync-refresh',read);};
   },[enabled]);
   return [status,setStatus] as const;
 }

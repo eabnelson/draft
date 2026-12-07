@@ -127,8 +127,8 @@ export default function App(){
         feedSeq.current=result.seq;setArchived(result.archived);setSync(result.sync);
       }catch{}finally{busy=false;}
     };
-    void check();const timer=setInterval(()=>void check(),2000);
-    return()=>{live=false;clearInterval(timer);};
+    void check();const timer=setInterval(()=>void check(),2000);window.addEventListener('draft:sync-refresh',check);
+    return()=>{live=false;clearInterval(timer);window.removeEventListener('draft:sync-refresh',check);};
   },[]);
   async function persistAll():Promise<boolean>{
     for(;;){const pending=draftsRef.current.filter(d=>unsaved.current.has(d.id));if(!pending.length)return true;for(const d of pending)if(!await persist(d))return false;}

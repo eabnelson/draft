@@ -39,7 +39,7 @@ export function Features({onBeforeApply,onUpdating,sidebar=true,footer,openTo}:{
   const [data,setData]=useState<FeaturesState>(),[request,setRequest]=useState(''),[error,setError]=useState(''),[loadError,setLoadError]=useState(''),[notice,setNotice]=useState(''),[settings,setSettings]=useState(false),[submitting,setSubmitting]=useState(false),[applying,setApplying]=useState(false);
   const [handoffTarget,setHandoffTarget]=useState<HandoffTarget>();
   const [reconnecting,setReconnecting]=useState('');
-  const [sync,setSync]=useSyncStatus(!!data&&!data.demo);
+  const [sync,setSync]=useSyncStatus(!!data);
   const mounted=useRef(true),handoffTrigger=useRef<HTMLElement|null>(null),scrollRef=useRef<HTMLDivElement>(null);
   const [active,setActive]=useState(()=>openTo?.id??savedSection());
   const [appearance,setAppearanceChoice]=useState(savedAppearance);
@@ -125,8 +125,8 @@ export function Features({onBeforeApply,onUpdating,sidebar=true,footer,openTo}:{
     files:{title:'Files',detail:'Your documents and Draft’s source code.'},
     sync:{title:'Sync',detail:'Sync your drafts with your Zo workspace.',meta:syncLabel(sync)},
   };
-  // The demo on the website has no Mac, no model and no files to show.
-  const sections=SECTIONS.filter(id=>!data?.demo||!['mac','ai','files','sync'].includes(id)),shown:SectionId=sections.includes(active)?active:'customize';
+  // The demo on the website has no Mac preferences, model picker or local file reveal.
+  const sections=SECTIONS.filter(id=>!data?.demo||!['mac','ai','files'].includes(id)),shown:SectionId=sections.includes(active)?active:'customize';
   sectionsRef.current=sections;
   const messages=<>{(error||loadError)&&<div className="inline-error" role="alert">{error||loadError}</div>}{notice&&<p className="feature-notice" role="status">{notice}</p>}</>;
   function body(id:SectionId){switch(id){

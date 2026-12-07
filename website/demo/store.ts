@@ -1,8 +1,9 @@
 // The walkthrough runs the real Draft app against this in-memory stand-in for the local server.
-// Nothing leaves the page: drafts live in memory, and the "AI" title and summary are canned.
-import {fresh,editVersion,addVersion,renameVersion,setSummary,chooseStage,latest,type Draft} from '../../src/model';
-import type {Library} from '../../src/client';
+// Nothing leaves the page: drafts live in memory, and the "AI" title, summary and Zo sync are canned.
+import {fresh,editVersion,addVersion,renameVersion,setSummary,chooseStage,latest,proseWords,type Draft} from '../../src/model';
+import type {Library,LibraryChange} from '../../src/client';
 import type {Catalog,Feature,FeaturesState,QueuedFeature,Update} from '../../desktop/types';
+import type {SyncStatus} from '../../desktop/zo-sync';
 import official from '../../features.json';
 
 const clone=<T,>(value:T):T=>structuredClone(value);
@@ -29,6 +30,12 @@ export const TOUR={
   goal:300,
   title:'Dump first, shape later',
   summary:'Getting a rough idea down fast, then shaping it into versions side by side until one is ready to post.',
+  zoWorkspace:'Zo Cloud',
+  zoFolder:'/workspace/Draft',
+  zoIdentity:'erik.zo.computer',
+  remoteTitle:'Launch notes',
+  remoteSummary:'Synced from your Zo cloud — every edit stays up to date across your Macs.',
+  remoteText:'Draft is live on Mac.\n\nPress ⌥ . from anywhere to capture a thought. Every draft auto-syncs to /workspace/Draft in your Zo cloud so your writing stays up to date everywhere.',
 };
 
 export function seedLibrary():Library{
@@ -54,19 +61,46 @@ export class DemoStore{
   library!:Library;
   official=clone(official as Catalog);catalog=clone(official as Catalog);
   queue:QueuedFeature[]=[];updates:Update[]=[];version='demo';
-  reset(){this.library=seedLibrary();this.catalog=clone(this.official);this.queue=[];this.updates=[];this.version='demo';}
+  sync!:SyncStatus;seq=0;changes:LibraryChange[]=[];
+  reset(){
+    this.library=seedLibrary();this.catalog=clone(this.official);this.queue=[];this.updates=[];this.version='demo';
+    this.seq=0;this.changes=[];
+    this.sync={state:'synced',workspace:TOUR.zoWorkspace,folder:TOUR.zoFolder,identity:TOUR.zoIdentity,lastSyncedAt:ago(1)};
+  }
   get hasGoal(){return this.catalog.features.some(f=>f.id===GOAL_FEATURE&&f.state==='active');}
   private save(d:Draft){const at=this.library.drafts.findIndex(x=>x.id===d.id);if(at<0)this.library.drafts.unshift(clone(d));else this.library.drafts[at]=clone(d);}
   features():FeaturesState{
     return clone({official:this.official,current:this.catalog,activeVersion:this.version,updates:[...this.updates].reverse(),featureQueue:this.queue,handoffs:[],sourcePath:'',documentsPath:'',appVersion:this.official.appVersion,nativeHostVersion:this.official.appVersion,demo:true});
   }
-  // The walkthrough decides when the "build" is done, so pausing it pauses the build too.
+  // The walkthrough decides when simulated builds and Zo Cloud sync finish, so pausing it pauses them too.
   finishUpdate(){const u=this.updates.find(u=>u.state==='building');if(u){u.state='ready';u.preparedAt=new Date().toISOString();u.versionId=`demo-${u.id}`;}}
-  async api(path:string,input?:any):Promise<unknown>{
+  startSync(pending=1){
+    this.sync={...this.sync,state:'syncing',pending};
+  }
+  finishSync(){
+    this.sync={state:'synced',workspace:TOUR.zoWorkspace,folder:TOUR.zoFolder,identity:TOUR.zoIdentity,lastSyncedAt:new Date().toISOString()};
+  }
+  receiveRemoteDraft():Draft{
+    const existing=this.library.drafts.find(d=>d.title===TOUR.remoteTitle);
+    if(existing)return clone(existing);
+    const remote=draft(TOUR.remoteText,0,d=>chooseStage(setSummary({...d,title:TOUR.remoteTitle,titleSource:'ai'},TOUR.remoteSummary,proseWords(TOUR.remoteText)),'drafting'));
+    this.library.drafts.unshift(clone(remote));
+    this.seq+=1;
+    this.changes.push({seq:this.seq,id:remote.id,draft:clone(remote)});
+    this.finishSync();
+    return clone(remote);
+  }
+  async api(urlPath:string,input?:any):Promise<unknown>{
+    const [path,query]=urlPath.split('?');
     switch(path){
-      case '/api/library':return clone(this.library);
-      // The demo has no sync, so nothing ever changes underneath it.
-      case '/api/library/changes':return {seq:0,changes:[],archived:this.library.archived};
+      case '/api/library':return {...clone(this.library),seq:this.seq};
+      case '/api/library/changes':{
+        const since=Number(new URLSearchParams(query??'').get('since')??0);
+        return {seq:this.seq,changes:clone(this.changes.filter(c=>c.seq>since)),archived:this.library.archived,sync:clone(this.sync)};
+      }
+      case '/api/sync':return clone(this.sync);
+      case '/api/sync/now':this.finishSync();return clone(this.sync);
+      case '/api/sync/activity':return {ok:true};
       case '/api/health':return {version:this.version,preferences:{}};
       case '/api/drafts/save':this.save(input.draft);return {saved:true};
       case '/api/drafts/active':this.library.active=String(input.id);return {saved:true};

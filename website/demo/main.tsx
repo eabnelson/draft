@@ -20,11 +20,11 @@ const demoFetch=async(resource:RequestInfo|URL,init?:RequestInit):Promise<Respon
   const url=typeof resource==='string'?resource:resource instanceof URL?resource.href:resource.url;
   // The Mac shell's window, theme and zoom requests have nothing to do on a web page.
   if(url.startsWith('draft-native:'))return new Response('{}',{headers:{'Content-Type':'application/json'}});
-  const path=new URL(url,location.href).pathname;
-  if(!path.startsWith('/api/'))return realFetch(resource,init);
+  const parsed=new URL(url,location.href);
+  if(!parsed.pathname.startsWith('/api/'))return realFetch(resource,init);
   try{
     const body=typeof init?.body==='string'?JSON.parse(init.body):undefined;
-    return Response.json(await store.api(path,body));
+    return Response.json(await store.api(parsed.pathname+parsed.search,body));
   }catch(error){return Response.json({error:error instanceof Error?error.message:'This works in the Mac app.'},{status:400});}
 };
 window.fetch=demoFetch as typeof fetch;
@@ -47,7 +47,7 @@ function WordGoal(){
       const column=document.querySelector('.version-column.is-active:not(.settings-column)'),pill=column?.querySelector('.version-tab-pill'),editor=column?.querySelector<HTMLElement>('.cm-editor');
       const view=editor&&EditorView.findFromDOM(editor);
       setTarget(pill?{pill,words:proseWords(view?.state.doc.toString()??'')}:null);
-    },250);
+    },200);
     return()=>clearInterval(timer);
   },[]);
   return target&&createPortal(<><span className="version-tab-neck" aria-hidden="true"/><span className="version-tab-bubble version-tab-meta demo-goal">{target.words} / {TOUR.goal} words</span></>,target.pill);
@@ -63,15 +63,27 @@ function render(fresh=true){
     for(const name of ['draft:viewing','draft:expanded','draft:columns','draft:inbox','draft:settings'])localStorage.removeItem(name);
     localStorage.setItem('draft:expanded',JSON.stringify([store.library.active]));
   }
-  window.draftBoot={library:structuredClone(store.library),version:store.version};
+  window.draftBoot={library:{...structuredClone(store.library),seq:store.seq},version:store.version};
   root.render(<React.Fragment key={++key}><App/>{store.hasGoal&&<WordGoal/>}</React.Fragment>);
 }
 render();
-// Applying an update restarts Draft; here the app remounts with the new feature instead.
-window.addEventListener('draft:restart',event=>{event.preventDefault();setTimeout(()=>render(false),1200);});
 
-const tour=new Tour(()=>{store.reset();render();},()=>store.finishUpdate());
 const send=(value:object)=>window.parent.postMessage({channel:'draft-demo',...value},location.origin);
+
+// Applying an update restarts Draft; here the Mac window dips briefly and remounts with the new feature.
+window.addEventListener('draft:restart',event=>{
+  event.preventDefault();
+  send({desktop:{window:'restarting'}});
+  setTimeout(()=>{render(false);send({desktop:{window:'open'}});},650);
+});
+
+const tour=new Tour({
+  reset:()=>{store.reset();render();},
+  finishUpdate:()=>store.finishUpdate(),
+  startSync:(pending=1)=>{store.startSync(pending);window.dispatchEvent(new Event('draft:sync-refresh'));},
+  finishSync:()=>{store.finishSync();window.dispatchEvent(new Event('draft:sync-refresh'));},
+  receiveRemoteDraft:()=>{store.receiveRemoteDraft();window.dispatchEvent(new Event('draft:sync-refresh'));},
+});
 window.addEventListener('message',event=>{
   if(event.origin!==location.origin||event.source!==window.parent||event.data?.channel!=='draft-demo')return;
   const command=event.data.command;
@@ -84,4 +96,5 @@ window.addEventListener('message',event=>{
 document.addEventListener('visibilitychange',()=>{if(document.hidden)tour.pause();});
 window.addEventListener('draft-demo-scene',event=>send((event as CustomEvent).detail));
 window.addEventListener('draft-demo-pointer',event=>send({pointer:(event as CustomEvent).detail}));
+window.addEventListener('draft-demo-desktop',event=>send({desktop:(event as CustomEvent).detail}));
 send({state:'ready'});
