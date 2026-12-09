@@ -29,5 +29,9 @@
   {
     "title": "Longer tab names, resizable tabs, and top-bar window dragging",
     "details": "Tab titles measure actual text width and expand up to 520pt/px instead of cutting off at 260pt/px. Native split tabs now have draggable dividers that persist widths across restarts and reset on double-click, and the top bar outside tab pills drags the window again."
+  },
+  {
+    "title": "A larger menu bar icon that matches the icons beside it",
+    "details": "native/icons/tray-template(@2x).png now draw the public/mark.svg D at 16pt tall (was ~12pt) in the same 22×18pt template canvas used by native/MenuBar.swift."
   }
 ]
