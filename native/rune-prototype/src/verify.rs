@@ -184,6 +184,7 @@ fn settings_home() {
         s.services.confirmed = true;
         s.services.busy = false;
         s.services.message.clear();
+        s.keyboard.zoom = 1.0;
         s.settings.recent.clear();
         s.services.providers =
             json!({"providers":[],"selection":{"provider":"claude","model":"sonnet"}});
@@ -261,6 +262,7 @@ fn settings_search() {
         s.services.confirmed = true;
         s.services.busy = false;
         s.services.message.clear();
+        s.keyboard.zoom = 1.0;
         s.sidebar = true;
         s.preferences = true;
         s.settings.open(2);
@@ -348,6 +350,8 @@ fn notes_search() {
     let mut rt = keyboard::app().headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
     rt.window_focus(true);
     rt.update(|s, _| {
+        // A zoom saved by an earlier check must not change the sizes measured here.
+        s.keyboard.zoom = 1.0;
         s.sidebar = true;
         s.preferences = false;
     });
