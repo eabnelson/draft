@@ -4,7 +4,7 @@ import {homedir,tmpdir} from 'node:os';
 import {spawn} from 'node:child_process';
 import {atomicWrite,copySource,exists,readJSON,safeId,sourceHash,assertContainedFiles} from './files';
 import {validateCatalog,likelyMatch,differences} from './catalog';
-import {Agents,AgentSignInError,sandboxCommand,cleanEnvironment} from './agents';
+import {Agents,AgentSignInError,sandboxCommand,cleanEnvironment,providerName} from './agents';
 import {featureHandoffPrompt} from './handoff';
 import {batchResultSchema,parseBatchResult,validateFeatureResults,estimateSeconds,locksQueue} from './feature-queue';
 import {ReleaseChannel,type SignedRelease} from './official-release';
@@ -116,7 +116,7 @@ export class Updates {
       if(!failed||failed.state!=='failed'||!failed.reconnectProvider||failed.reconnectedAt||!['add','remove','batch'].includes(failed.kind)||failed.baseVersion!==this.active.id||this.state.updates.at(-1)?.id!==id)throw Error('Your app or update has changed. Choose Download update to continue with your current list.');
       if((this.controller&&this.runningId!==id)||this.state.updates.some(update=>['ready','applying','needs-attention'].includes(update.state)))throw Error('Finish the current update before signing in again.');
       if(selection?.provider!==failed.reconnectProvider)throw Error('Your selected model has changed. Choose Download update to continue with that model.');
-      const name=failed.reconnectProvider==='claude'?'Claude':'Codex';let providers;
+      const name=failed.reconnectProvider==='claude'?'Claude':providerName(failed.reconnectProvider);let providers;
       try{providers=await this.login(failed.reconnectProvider);}catch{throw Error('Sign-in didn’t finish. Your feature is still in your list. Try again when you’re ready.');}
       // Join sign-in immediately so Model settings shares it. A visible failure
       // can still be saving; wait for that preparation before building again.
@@ -151,7 +151,7 @@ export class Updates {
         update.versionId=this.official.id;update.summary='Restore official Draft. Your documents and a recovery copy of your personal version remain on this Mac.';
         update.checks=[{name:'Official source available',passed:await exists(join(this.official.dist,'index.html'))}];if(!update.checks[0].passed)throw Error('The official application files are missing.');await this.progress(update,'ready','Update ready');return;
       }
-      const selection=await this.defaultSelection();if(!selection)throw Error('Connect Claude Code or Codex in Model settings before requesting this update.');
+      const selection=await this.defaultSelection();if(!selection)throw Error('Connect Claude Code, Codex, or Gemini in Model settings before requesting this update.');
       workspace=join(this.builds,update.id,'source');await copySource(this.active.source,workspace);await symlink(this.dependencies,join(workspace,'node_modules'),'dir');await this.syncControllerSources(workspace);
       const instructions=await readFile(join(this.template,'docs/feature-builder.md'),'utf8');
       const personal=differences(this.official.catalog,this.active.catalog);

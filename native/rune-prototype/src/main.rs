@@ -249,6 +249,8 @@ struct State {
     archived: usize,
     preferences: bool,
     settings: settings::Preferences,
+    /// Filters the drafts sidebar by title and text.
+    notes_query: TextEdit,
     services: services::Services,
     spelling: spelling::Spelling,
     desktop: desktop::Integration,
@@ -310,6 +312,7 @@ impl State {
             archived: 0,
             preferences: false,
             settings: settings::Preferences::default(),
+            notes_query: TextEdit::default(),
             services: services::Services::default(),
             spelling: spelling::Spelling::default(),
             desktop: desktop::Integration::default(),
@@ -633,6 +636,7 @@ mod blocks;
 mod caret;
 mod design;
 mod desktop;
+mod finder;
 mod glass;
 mod history;
 mod items;

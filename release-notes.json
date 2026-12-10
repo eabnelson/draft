@@ -1,7 +1,4 @@
 [
-  {"title":"Draft keeps concurrent Zo edits when you delete a draft or version"},
-  {"title":"Reconnect to the same Zo folder and pick up where sync left off"},
-  {"title":"See which Zo account is connected and which permission sync needs"},
   {"title":"Small files and longer Markdown drafts sync in fewer requests"},
   {
     "title": "Copy Zo workspace setup instructions from Sync settings"
@@ -33,5 +30,17 @@
   {
     "title": "A larger menu bar icon that matches the icons beside it",
     "details": "native/icons/tray-template(@2x).png now draw the public/mark.svg D at 16pt tall (was ~12pt) in the same 22×18pt template canvas used by native/MenuBar.swift."
+  },
+  {
+    "title": "Settings starts with a search: ask in your own words",
+    "details": "Settings has no sidebar. Its search sits in the top bar (settings::top_bar, at most 420pt wide). An empty search shows Recent (saved with the session, newest first) and Suggested settings with their own switches, plus Browse all settings, which stacks every page (settings::View). Found settings show their exact controls in place; anything new offers to build it with your agent (finder.rs). Escape on an empty search leaves Settings."
+  },
+  {
+    "title": "Draft finds Claude Code, Codex, and Gemini, and shows their logos",
+    "details": "Gemini joins Claude Code and Codex in desktop/agents.ts; design::provider_logo draws each provider's mark (Simple Icons, CC0; third-party/SIMPLE-ICONS-LICENSE.md)."
+  },
+  {
+    "title": "Search your drafts from the sidebar",
+    "details": "The drafts sidebar has a tab-height search that matches every word in a draft's title, summary, or latest version (finder::note_matches); Escape clears it."
   }
 ]

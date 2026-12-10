@@ -3,13 +3,16 @@ import {realpathSync,existsSync} from 'node:fs';
 import {readFile,mkdir,realpath,mkdtemp,rm} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {join,resolve,dirname} from 'node:path';
-import type {Provider,AgentSelection,Model} from './types';
+import type {Provider,AgentSelection,Model,ProviderId} from './types';
 import type {SDKMessage} from '@anthropic-ai/claude-agent-sdk';
 import {exists,within} from './files';
 
+/** What each local agent is called, and the command that runs it. Gemini runs through Google's Antigravity CLI. */
+export const PROVIDERS:Record<ProviderId,{name:string;binary:string}>={claude:{name:'Claude Code',binary:'claude'},codex:{name:'Codex',binary:'codex'},gemini:{name:'Gemini',binary:'agy'}};
+export const providerName=(id:ProviderId)=>PROVIDERS[id].name;
 export class AgentSignInError extends Error {
   constructor(readonly provider:AgentSelection['provider']){
-    super(`Sign in to ${provider==='claude'?'Claude Code':'Codex'} again in Model settings, then try again.`);
+    super(`Sign in to ${providerName(provider)} again in Model settings, then try again.`);
     this.name='AgentSignInError';
   }
 }
@@ -37,7 +40,8 @@ export function cleanEnvironment():NodeJS.ProcessEnv {
   env.PATH=[join(homedir(),'.local/bin'),join(homedir(),'.bun/bin'),'/opt/homebrew/bin','/usr/local/bin',env.PATH??'/usr/bin:/bin'].join(':');
   return env;
 }
-export async function findBinary(name:'claude'|'codex'){
+export async function findBinary(id:ProviderId){
+  const name=PROVIDERS[id].binary;
   for(const folder of (cleanEnvironment().PATH??'').split(':')){const path=join(folder,name);if(await exists(path))return path;}
   return undefined;
 }
@@ -53,7 +57,7 @@ export function builderSandbox(workspace:string,protectedRoot:string){
   // the controller's activation records. Source candidates live in Caches.
   const privateRoots=[protectedRoot,join(protectedRoot,'Drafts'),join(protectedRoot,'Documents'),join(protectedRoot,'Exports'),join(protectedRoot,'state.json'),join(homedir(),'Desktop'),join(homedir(),'Downloads'),join(homedir(),'Pictures'),join(homedir(),'Library/Messages'),join(homedir(),'Library/Mail'),join(homedir(),'Library/Application Support/DraftSigning'),join(homedir(),'.appstoreconnect/private_keys')];
   const runtime=resolve(import.meta.dir,'..');
-  return `(version 1) (allow default) (deny file-write*) (allow file-write* (subpath ${quote(workspace)}) (subpath ${quote(realpathSync(tmpdir()))}) (subpath "/private/tmp") (subpath ${quote(join(homedir(),'.claude'))}) (subpath ${quote(join(homedir(),'.codex'))}) (subpath ${quote(join(homedir(),'.cache'))}) (literal "/dev/null")) (deny file-read* (require-all (subpath ${quote(join(homedir(),'Documents'))}) (require-not (subpath ${quote(runtime)})))) ${privateRoots.map(p=>`(deny file-read* file-write* (subpath ${quote(p)}))`).join(' ')}`;
+  return `(version 1) (allow default) (deny file-write*) (allow file-write* (subpath ${quote(workspace)}) (subpath ${quote(realpathSync(tmpdir()))}) (subpath "/private/tmp") (subpath ${quote(join(homedir(),'.claude'))}) (subpath ${quote(join(homedir(),'.codex'))}) (subpath ${quote(join(homedir(),'.gemini'))}) (subpath ${quote(join(homedir(),'.cache'))}) (literal "/dev/null")) (deny file-read* (require-all (subpath ${quote(join(homedir(),'Documents'))}) (require-not (subpath ${quote(runtime)})))) ${privateRoots.map(p=>`(deny file-read* file-write* (subpath ${quote(p)}))`).join(' ')}`;
 }
 export function sandboxCommand(command:string,args:string[],workspace:string,protectedRoot:string,network=true):[string,string[]]{
   if(process.platform==='darwin')return ['/usr/bin/sandbox-exec',['-p',builderSandbox(workspace,protectedRoot)+(network?'':' (deny network*) (allow network-bind (local tcp "localhost:*")) (allow network-inbound (local tcp "localhost:*")) (allow network-outbound (remote tcp "localhost:*"))'),command,...args]];
@@ -62,7 +66,7 @@ export function sandboxCommand(command:string,args:string[],workspace:string,pro
   const mounts=['--die-with-parent','--new-session','--unshare-user','--unshare-pid','--unshare-ipc','--unshare-uts',...(network?[]:['--unshare-net']),'--ro-bind','/','/','--dev','/dev','--proc','/proc','--tmpfs','/tmp'];
   for(const folder of [protectedRoot,...['Documents','Desktop','Downloads','Pictures','.ssh','.aws','.gnupg','.config'].map(name=>join(homedir(),name))])if(existsSync(folder))mounts.push('--tmpfs',realpathSync(folder));
   // Agents may refresh their own login. The writing profile and other personal files stay hidden.
-  if(network)for(const folder of ['.codex','.claude']){const path=join(homedir(),folder);if(existsSync(path))mounts.push('--bind',path,path);}
+  if(network)for(const folder of ['.codex','.claude','.gemini']){const path=join(homedir(),folder);if(existsSync(path))mounts.push('--bind',path,path);}
   mounts.push('--bind',workspace,workspace,'--chdir',workspace,'--',command,...args);
   return [Bun.which('bwrap')!,mounts];
 }
@@ -88,6 +92,37 @@ export class CodexClient {
   async initialize(){await this.request('initialize',{clientInfo:{name:'draft',title:'Draft',version:'0.2.0'},capabilities:{experimentalApi:true}});this.process.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');}
   close(){this.process.kill('SIGTERM');}
 }
+/** Gemini models from `agy models`, one "id<TAB>name" per line. Antigravity also offers other vendors' models; Gemini shows only its own. */
+export function geminiModels(output:string):Model[]{
+  const models=output.split('\n').map(line=>line.split('\t')).filter(([id,name])=>id?.trim().startsWith('gemini-')&&name?.trim()).map(([id,name])=>({id:id.trim(),name:name.trim(),provider:'gemini' as const}));
+  const preferred=models.find(m=>/-high$/.test(m.id))??models[0];
+  return models.map(m=>({...m,isDefault:m===preferred}));
+}
+/** The answer from `agy --print --output-format json`. */
+export function readGeminiResult(stdout:string,stderr=''):string{
+  let reply:any;try{reply=JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1)??'');}catch{reply=undefined;}
+  if(!reply||reply.status!=='SUCCESS'){
+    const reason=`${reply?.error??reply?.response??''}\n${stderr}`;
+    if(authenticationFailure(reason))throw new AgentSignInError('gemini');
+    throw Error('Gemini could not complete this request. Try again or choose another model.');
+  }
+  const text=reply.structured_output!==undefined&&reply.structured_output!==null?JSON.stringify(reply.structured_output):String(reply.response??'');
+  if(!text.trim())throw Error('The agent returned no result.');return text;
+}
+function runGemini(binary:string,selection:AgentSelection,prompt:string,options:{workspace?:string;protectedRoot?:string;signal?:AbortSignal;schema?:Record<string,unknown>;onProgress?:(message:string)=>void},cwd:string):Promise<string>{
+  const args=['--print',prompt,'--output-format','json','--model',selection.model,'--disable-slash-commands',...(options.schema?['--json-schema',JSON.stringify(options.schema)]:[]),...(options.workspace?['--dangerously-skip-permissions']:[])];
+  // The sandbox, not the agent's own prompts, keeps it inside the candidate source.
+  const [command,argv]=sandboxCommand(binary,args,cwd,options.protectedRoot??join(homedir(),'Library/Application Support/Draft'));
+  return new Promise((resolve,reject)=>{
+    const child=spawn(command,argv,{cwd,env:cleanEnvironment(),stdio:['ignore','pipe','pipe']});let out='',err='';
+    options.onProgress?.('Implementing your update');
+    const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error('The coding agent exceeded its time limit.'));},options.workspace?20*60000:3*60000);
+    const cancel=()=>{child.kill('SIGTERM');clearTimeout(timer);reject(Error('Request cancelled.'));};options.signal?.addEventListener('abort',cancel,{once:true});
+    child.stdout.on('data',b=>{out+=b;if(out.length>8_000_000){child.kill();reject(Error('The agent response was too large.'));}});child.stderr.on('data',b=>{err=(err+b).slice(-4000);});
+    child.on('error',e=>{clearTimeout(timer);reject(e);});
+    child.on('close',()=>{clearTimeout(timer);options.signal?.removeEventListener('abort',cancel);try{resolve(readGeminiResult(out,err));}catch(e){reject(e);}});
+  });
+}
 async function claudeModels(binary:string):Promise<Model[]>{
   const {query}=await import('@anthropic-ai/claude-agent-sdk');const abort=new AbortController();
   async function* idle(){await new Promise<void>(resolve=>abort.signal.addEventListener('abort',()=>resolve(),{once:true}));}
@@ -101,13 +136,15 @@ export class Agents {
   private authenticationFailures=new Map<AgentSelection['provider'],string>();
   async discover(refresh=false):Promise<Provider[]>{
     if(this.cache&&!refresh&&Date.now()-this.cache.at<60000)return this.cache.providers;
-    const providers=await Promise.all((['claude','codex'] as const).map(async id=>{
-      const binary=await findBinary(id);const p:Provider={id,name:id==='claude'?'Claude Code':'Codex',installed:!!binary,ready:false,path:binary,models:[]};if(!binary)return p;
+    const providers=await Promise.all((Object.keys(PROVIDERS) as ProviderId[]).map(async id=>{
+      const binary=await findBinary(id);const p:Provider={id,name:providerName(id),installed:!!binary,ready:false,path:binary,models:[]};if(!binary)return p;
       if(this.authenticationFailures.has(id)){p.error=this.authenticationFailures.get(id);return p;}
       try{
         if(id==='claude'){
           const status=JSON.parse(await boundedRun(binary,['auth','status','--json']));if(!status.loggedIn)throw Error('Sign in to Claude Code.');
           p.models=await claudeModels(binary);if(!p.models.length)throw Error('Claude Code returned no available models.');
+        }else if(id==='gemini'){
+          p.models=geminiModels(await boundedRun(binary,['models'],30000));if(!p.models.length)throw Error('Sign in to Antigravity to use Gemini.');
         }else{
           const client=new CodexClient(binary);try{await client.initialize();const account=await client.request('account/read',{refreshToken:false});if(!account.account)throw Error('Sign in to Codex.');const response=await client.request('model/list',{limit:100,includeHidden:false});p.models=(response.data??[]).map((m:any)=>({id:m.model??m.id,name:m.displayName??m.model??m.id,provider:'codex',isDefault:!!m.isDefault}));if(!p.models.length)throw Error('Codex returned no available models.');}finally{client.close();}
         }p.ready=true;
@@ -122,7 +159,13 @@ export class Agents {
     const provider=claude??ready[0];const model=provider?.models.find(m=>m.isDefault)??provider?.models[0];return provider&&model?{provider:provider.id,model:model.id}:undefined;
   }
   async run(selection:AgentSelection,prompt:string,options:{workspace?:string;protectedRoot?:string;signal?:AbortSignal;schema?:Record<string,unknown>;onProgress?:(message:string)=>void}={}):Promise<string>{
-    const binary=await findBinary(selection.provider);if(!binary)throw Error(`Install ${selection.provider==='claude'?'Claude Code':'Codex'} to continue.`);
+    const binary=await findBinary(selection.provider);if(!binary)throw Error(`Install ${providerName(selection.provider)} to continue.`);
+    if(selection.provider==='gemini'){
+      const writingWorkspace=options.workspace?undefined:await mkdtemp(join(tmpdir(),'draft-writing-'));
+      try{const result=await runGemini(binary,selection,prompt,options,options.workspace??writingWorkspace!);if(this.authenticationFailures.delete('gemini'))this.cache=undefined;return result;}
+      catch(error){if(error instanceof AgentSignInError){this.authenticationFailures.set('gemini',error.message);this.cache=undefined;}throw error;}
+      finally{if(writingWorkspace)await rm(writingWorkspace,{recursive:true,force:true});}
+    }
     if(selection.provider==='claude'){
       const {query}=await import('@anthropic-ai/claude-agent-sdk');const abort=new AbortController();const cancel=()=>abort.abort();options.signal?.addEventListener('abort',cancel,{once:true});
       const q=query({prompt,options:{model:selection.model,pathToClaudeCodeExecutable:binary,cwd:options.workspace??tmpdir(),settingSources:[],tools:options.workspace?['Read','Edit','Write','Glob','Grep']:[],mcpServers:{},permissionMode:'default',abortController:abort,env:cleanEnvironment(),maxTurns:options.workspace?80:4,
@@ -155,8 +198,8 @@ export class Agents {
       await client.request('turn/start',{threadId,input:[{type:'text',text:prompt}],model:selection.model,...(options.schema?{outputSchema:options.schema}:{})});return await result;
     }finally{client.close();if(writingWorkspace)await rm(writingWorkspace,{recursive:true,force:true});}
   }
-  async login(provider:'claude'|'codex'){
-    const path=await findBinary(provider);if(!path)throw Error(`Install ${provider==='claude'?'Claude Code':'Codex'} first.`);
+  async login(provider:ProviderId){
+    const path=await findBinary(provider);if(!path)throw Error(`Install ${providerName(provider)} first.`);
     await boundedRun(path,provider==='claude'?['auth','login']:['login'],180000);this.authenticationFailures.delete(provider);this.cache=undefined;return this.discover(true);
   }
 }

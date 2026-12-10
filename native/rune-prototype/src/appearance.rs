@@ -217,6 +217,7 @@ fn choice(s: &State, width: f32, mode: usize, dark: bool, p: design::Palette) ->
                 ),
         )
         .on_press(move |s: &mut State| {
+            s.settings.remember("appearance");
             s.follow_theme = mode == 0;
             if mode != 0 {
                 s.dark = mode == 2;

@@ -38,12 +38,22 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         None
     } else if let Some(menu) = &s.item_menu {
         menu.rename_edit().map(|edit| ("item-name", edit))
+    } else if s.preferences && s.settings.query.focused {
+        Some(("settings-search", &s.settings.query))
+    } else if !s.preferences && s.context.is_none() && s.notes_query.focused {
+        Some(("notes-search", &s.notes_query))
     } else if s.preferences {
-        match s.settings.section {
-            3 => (s.settings.status.state == "choose-folder")
-                .then_some(("sync-folder", &s.settings.folder)),
-            6 => Some(("feature-request", &s.services.prompt)),
-            _ => None,
+        let folder = (s.settings.shows(3) && s.settings.status.state == "choose-folder")
+            .then_some(("sync-folder", &s.settings.folder));
+        let feature = s
+            .settings
+            .shows(6)
+            .then_some(("feature-request", &s.services.prompt));
+        // With every page showing, the box you clicked into wins.
+        match (folder, feature) {
+            (Some(f), _) if f.1.focused => Some(f),
+            (_, Some(f)) => Some(f),
+            (f, None) => f,
         }
     } else if s.context.is_none() {
         s.docs[s.selected]

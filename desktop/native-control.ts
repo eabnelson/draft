@@ -27,7 +27,7 @@ export class NativeControl {
   async assist(prompt:unknown,kind:unknown,signal?:AbortSignal):Promise<{response:string;provider:string}>{
     if(typeof prompt!=='string'||prompt.length>100000)throw Error('The writing request is too large.');
     const updates=await this.ready();
-    const selection=await updates.defaultSelection();if(!selection)throw Error('Connect Claude Code or Codex in Model settings.');
+    const selection=await updates.defaultSelection();if(!selection)throw Error('Connect Claude Code, Codex, or Gemini in Model settings.');
     const response=await updates.agents.run(selection,prompt,{signal,schema:writingSchema(kind)});
     await updates.rememberConnection(selection.provider);return {response,provider:selection.provider};
   }
@@ -43,7 +43,7 @@ export class NativeControl {
       case 'GET /api/health':result={version:updates.active.id,restartRequested:this.restart,nativeInstallPlan:updates.state.nativeInstallPlan};break;
       case 'GET /api/providers':result={providers:await updates.providers(url.searchParams.has('refresh')),selection:await updates.defaultSelection()};break;
       case 'POST /api/providers/select':await updates.select(input as AgentSelection);result={saved:true};break;
-      case 'POST /api/providers/login':if(!['claude','codex'].includes(input.provider))throw Error('Choose Claude Code or Codex.');result={providers:await updates.login(input.provider)};break;
+      case 'POST /api/providers/login':if(!['claude','codex','gemini'].includes(input.provider))throw Error('Choose Claude Code, Codex, or Gemini.');result={providers:await updates.login(input.provider)};break;
       case 'POST /api/features/queue':result=await updates.queue(input);break;
       case 'POST /api/updates/request':result=await updates.request(input.kind as UpdateKind,String(input.request??''),input.featureId);break;
       case 'POST /api/updates/reconnect':result=await updates.reconnect(input.id);break;
@@ -58,7 +58,7 @@ export class NativeControl {
       case 'POST /api/updates/handoff/check':result=await updates.checkHandoff(input.id);break;
       case 'POST /api/assist':result=await this.assist(input.prompt,input.kind,request.signal);break;
       case 'POST /api/external':{
-        const links:Record<string,string>={claude:'https://claude.com/product/claude-code',codex:'https://developers.openai.com/codex/cli',source:'https://github.com/eabnelson/draft'};
+        const links:Record<string,string>={claude:'https://claude.com/product/claude-code',codex:'https://developers.openai.com/codex/cli',gemini:'https://antigravity.google',source:'https://github.com/eabnelson/draft'};
         if(!links[input.kind])throw Error('Unknown link.');await openExternalLink(links[input.kind]);result={opened:true};break;
       }
       default:{

@@ -269,6 +269,9 @@ fn zoom(s: &mut State, direction: i8) {
 }
 fn settings(s: &mut State, _: &mut Tx) {
     clear_menus(s);
+    if !s.preferences {
+        s.settings.arrive();
+    }
     s.preferences = true;
 }
 pub fn key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {

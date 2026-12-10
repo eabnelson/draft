@@ -15,6 +15,7 @@ pub struct Saved {
     sidebar: bool,
     expanded: bool,
     section: usize,
+    recent: Vec<String>,
     zoom: f32,
     viewing: HashMap<String, String>,
     selections: HashMap<String, [usize; 2]>,
@@ -31,6 +32,7 @@ impl Default for Saved {
             sidebar: true,
             expanded: false,
             section: 0,
+            recent: vec![],
             zoom: 1.0,
             viewing: HashMap::new(),
             selections: HashMap::new(),
@@ -63,6 +65,9 @@ pub fn load(s: &mut State) {
     s.sidebar = saved.sidebar;
     s.expanded = saved.expanded;
     s.settings.section = saved.section.min(settings::SECTIONS.len() - 1);
+    for key in saved.recent.iter().rev() {
+        s.settings.remember(key);
+    }
     if saved.zoom.is_finite() && (0.5..=3.0).contains(&saved.zoom) {
         s.keyboard.zoom = saved.zoom;
     }
@@ -106,6 +111,7 @@ pub fn snapshot(s: &State) -> Saved {
         sidebar: s.sidebar,
         expanded: s.expanded,
         section: s.settings.section,
+        recent: s.settings.recent.iter().map(|k| k.to_string()).collect(),
         zoom: s.keyboard.zoom,
         viewing: s.keyboard.viewing.clone(),
         selections: s
@@ -141,7 +147,7 @@ pub fn watch(s: &State, key: &str, surface: El) -> El {
 }
 pub fn poll(s: &mut State, tx: &mut Tx) {
     let page = if s.preferences {
-        format!("settings-{}", s.settings.section)
+        format!("settings-{}", s.settings.place())
     } else {
         s.docs[s.selected].id().to_owned()
     };

@@ -18,6 +18,8 @@ pub struct Services {
     pub(crate) next_refresh: Option<Instant>,
     pub(crate) next_background: Option<Instant>,
     pub(crate) confirmed: bool,
+    /// All settings shows models and features at once, so refreshes take turns.
+    pub(crate) alternate: bool,
 }
 type Job = (String, Option<Value>, bool);
 pub struct Update(String, Result<Value, String>, bool);
@@ -134,7 +136,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) {
     if s.services.busy || s.services.refreshing || s.services.jobs.is_none() {
         return;
     }
-    if !s.preferences || s.settings.section < 5 {
+    let searching = s.preferences && s.settings.searching();
+    let live = (5..8).any(|section| s.settings.shows(section));
+    if !searching && (!s.preferences || !live) {
         // Outside Settings, look in on updates now and then so a found one shows in the footer.
         let due = s
             .services
@@ -150,7 +154,16 @@ pub fn poll(s: &mut State, tx: &mut Tx) {
     }
     let due = s.services.next_refresh.get_or_insert_with(Instant::now);
     if *due <= Instant::now() {
-        let path = if s.settings.section == 5 {
+        // Search needs the connected agents once, then keeps features fresh.
+        let models = s.settings.shows(5);
+        let turn = models && s.settings.shows(6) && !s.services.providers.is_null() && {
+            s.services.alternate = !s.services.alternate;
+            s.services.alternate
+        };
+        let path = if (models && !s.settings.shows(6))
+            || turn
+            || ((searching || models) && s.services.providers.is_null())
+        {
             "/api/providers"
         } else {
             "/api/features"
@@ -220,17 +233,25 @@ fn model_list(provider: &Value) -> Vec<(String, String, bool)> {
     }
     list
 }
-/// Which model Draft uses, from the Claude Code and Codex sign-ins already on this computer.
-fn models(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
-    body = body.child(
-        settings::copy(
-            "Draft uses your own Claude Code or Codex sign-in for writing help and for building personal features.",
-            p,
-        )
-        .wrap(),
-    );
+/// Which model Draft uses, from the Claude Code, Codex, and Gemini sign-ins already on this computer.
+/// What a page is for, said under its title.
+pub fn intro(section: usize) -> Option<&'static str> {
+    match section {
+        5 => Some(
+            "Draft finds Claude Code, Codex, and Gemini on this computer and uses your own sign-in for writing help and for building personal features.",
+        ),
+        6 => Some(
+            "Describe a change to make Draft your own. Draft builds it with your model and checks it before you apply it.",
+        ),
+        _ => None,
+    }
+}
+pub fn models(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
     let Some(providers) = s.services.providers["providers"].as_array() else {
-        return body.child(settings::copy("Looking for Claude Code and Codex…", p));
+        return body.child(settings::copy(
+            "Looking for Claude Code, Codex, and Gemini…",
+            p,
+        ));
     };
     let selection = &s.services.providers["selection"];
     let chosen = providers.iter().find_map(|provider| {
@@ -301,6 +322,7 @@ fn models(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
             .w_full()
             .gap(10.0)
             .center_y()
+            .children(design::provider_logo(&id, 18.0, dark, p.text))
             .child(
                 text(name.clone())
                     .grow(1.0)
@@ -344,9 +366,10 @@ fn models(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
         }
         if !ready {
             let provider = id.clone();
-            card = card.child(settings::button(
+            card = card.child(settings::action(
                 &format!("connect-{id}"),
                 if installed { "Sign in" } else { "Get it" },
+                dark,
                 p,
                 move |s, _| {
                     request(
@@ -365,6 +388,8 @@ fn models(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
                 },
             ));
         } else if showing {
+            // Two models a line, so a long list stays easy to scan.
+            let mut options = Vec::new();
             for (model, name, recommended) in model_list(provider) {
                 let choice = json!({"provider":id,"model":model});
                 let selected = *selection == choice;
@@ -377,7 +402,9 @@ fn models(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
                         name.clone()
                     })
                     .focusable(true)
-                    .w_full()
+                    .grow(1.0)
+                    .w(0.0)
+                    .min_w(0.0)
                     .h(32.0)
                     .min_h(32.0)
                     .px(10.0)
@@ -412,7 +439,12 @@ fn models(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
                         .fill(p.selected)
                         .child(rune::icon(&design::CHECK, 14.0).color(p.text));
                 }
-                card = card.child(option);
+                options.push(option);
+            }
+            let mut options = options.into_iter();
+            while let Some(first) = options.next() {
+                let second = options.next().unwrap_or_else(|| el().grow(1.0).w(0.0));
+                card = card.child(row().w_full().gap(6.0).child(first).child(second));
             }
         }
         body = body.child(card);
@@ -432,15 +464,8 @@ fn news(notes: &[Value], p: design::Palette) -> El {
     list
 }
 /// Describe a change, and see the features this Draft has.
-fn features(s: &State, p: design::Palette, mut body: El) -> El {
+fn features(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
     body = body
-        .child(
-            settings::copy(
-                "Describe a change to make Draft your own. Draft builds it with your model and checks it before you apply it.",
-                p,
-            )
-            .wrap(),
-        )
         .child(
             text_input(&s.services.prompt, TextStyle::new(14.0, 400.0))
                 .key("feature-request")
@@ -460,73 +485,70 @@ fn features(s: &State, p: design::Palette, mut body: El) -> El {
                 .on_selection_change(|s: &mut State, _, _| s.caret.restart())
                 .on_edit(|s: &mut State| &mut s.services.prompt),
         )
-        .child(settings::button("feature-add", "Prepare feature", p, |s, _| {
-            request(
-                s,
-                "/api/updates/request",
-                Some(json!({"kind":"add","request":s.services.prompt.text})),
-            )
-        }));
+        .child(row().w_full().child(el().grow(1.0)).child(settings::action(
+            "feature-add",
+            "Prepare feature",
+            dark,
+            p,
+            |s, _| {
+                request(
+                    s,
+                    "/api/updates/request",
+                    Some(json!({"kind":"add","request":s.services.prompt.text})),
+                )
+            },
+        )));
     if let Some(features) = s.services.features["current"]["features"].as_array() {
-        let mut list = col()
-            .key("feature-list")
-            .w_full()
-            .padding(16.0)
-            .radius(12.0)
-            .fill(p.glass)
-            .gap(12.0)
-            .child(
-                text("In your Draft")
-                    .font(TextStyle::new(15.0, 600.0))
-                    .color(p.text)
-                    .pb(4.0),
-            );
-        for feature in features.iter().filter(|f| f["state"] == "active") {
-            let id = label(feature, "id", "");
-            let title = label(feature, "title", "Feature");
-            let personal = feature["origin"] == "personal";
-            let remove = title.clone();
-            list = list.child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .center_y()
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(if personal { format!("{title} · yours") } else { title.clone() })
-                                    .font(TextStyle::new(14.0, 500.0))
-                                    .color(p.text),
-                            )
-                            .child(
-                                text(label(feature, "description", ""))
-                                    .w_full()
-                                    .wrap()
-                                    .font(TextStyle::new(13.0, 400.0))
-                                    .color(p.muted),
-                            ),
-                    )
-                    .child(
-                        ui::menu_item(&format!("feature-remove-{id}"), "Remove…", p, move |s, _| {
-                            request(
-                                s,
-                                "/api/updates/request",
-                                Some(json!({"kind":"remove","featureId":id,"request":format!("Remove {remove}")})),
-                            )
-                        })
-                        .w(92.0),
-                    ),
-            );
-        }
-        body = body.child(list);
+        body = body.child(
+            col()
+                .key("feature-list")
+                .w_full()
+                .gap(8.0)
+                .pt(8.0)
+                .child(settings::heading("In your Draft", p))
+                .child(settings::group(
+                    features
+                        .iter()
+                        .filter(|f| f["state"] == "active")
+                        .map(|f| feature_row(f, dark, p)),
+                    p,
+                )),
+        );
     }
     body
 }
+/// An installed feature, with the way to remove it. Its page and search show the same row.
+pub fn feature_row(feature: &Value, dark: bool, p: design::Palette) -> El {
+    let id = label(feature, "id", "");
+    let title = label(feature, "title", "Feature");
+    let remove = title.clone();
+    settings::setting_row(
+        &if feature["origin"] == "personal" {
+            format!("{title} · yours")
+        } else {
+            title
+        },
+        label(feature, "description", ""),
+        settings::action(
+            &format!("feature-remove-{id}"),
+            "Remove…",
+            dark,
+            p,
+            move |s, _| {
+                request(
+                    s,
+                    "/api/updates/request",
+                    Some(
+                        json!({"kind":"remove","featureId":id,"request":format!("Remove {remove}")}),
+                    ),
+                )
+            },
+        ),
+        p,
+    )
+}
 /// Which Draft is running, whether a newer one exists, and what you can do about it.
-fn updates(s: &State, p: design::Palette, mut body: El) -> El {
+pub fn updates(s: &State, dark: bool, p: design::Palette, mut body: El) -> El {
     let f = &s.services.features;
     let Some(version) = f["appVersion"].as_str() else {
         return body.child(settings::copy("Loading…", p));
@@ -557,30 +579,58 @@ fn updates(s: &State, p: design::Palette, mut body: El) -> El {
     } else {
         "Draft checks for updates when it opens and every few hours.".into()
     };
-    body = body
+    let current = row()
+        .w_full()
+        .px(16.0)
+        .py(14.0)
+        .gap(16.0)
+        .center_y()
         .child(
-            text(format!(
-                "Draft {version}{}",
-                if f["personal"] == true {
-                    " with your changes"
-                } else {
-                    ""
-                }
-            ))
-            .key("current-version")
-            .font(TextStyle::new(18.0, 550.0))
-            .color(p.text),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    text(format!(
+                        "Draft {version}{}",
+                        if f["personal"] == true {
+                            " with your changes"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .key("current-version")
+                    .font(TextStyle::new(17.0, 600.0))
+                    .color(p.text),
+                )
+                .child(
+                    text(status)
+                        .key("update-status")
+                        .w_full()
+                        .wrap()
+                        .font(TextStyle::new(13.0, 400.0))
+                        .color(p.muted),
+                ),
         )
-        .child(settings::copy(status, p).key("update-status").wrap());
+        .child(settings::action(
+            "check-updates",
+            "Check for updates",
+            dark,
+            p,
+            |s, _| request(s, "/api/updates/check", Some(json!({}))),
+        ));
+    let mut rows = vec![current];
     if pending.is_none()
         && let Some(latest) = latest
     {
+        let mut found = col().w_full().px(16.0).py(14.0).gap(10.0);
         if let Some(notes) = f["latestOfficial"]["notes"].as_array() {
-            body = body.child(news(notes, p));
+            found = found.child(news(notes, p));
         }
-        body = body.child(settings::button(
+        rows.push(found.child(settings::action(
             "install-update",
             &format!("Update to Draft {latest}"),
+            dark,
             p,
             |s, _| {
                 request(
@@ -589,42 +639,42 @@ fn updates(s: &State, p: design::Palette, mut body: El) -> El {
                     Some(json!({"kind":"official","request":"Update Draft."})),
                 )
             },
-        ));
+        )));
     }
-    body = body.child(settings::button(
-        "check-updates",
-        "Check for updates",
-        p,
-        |s, _| request(s, "/api/updates/check", Some(json!({}))),
-    ));
     if f["canUndo"] == true {
         let previous = f["previousAppVersion"]
             .as_str()
             .map(|v| format!("Go back to Draft {v}"))
             .unwrap_or_else(|| "Undo last update".into());
-        body = body.child(settings::button("undo-update", &previous, p, |s, _| {
-            request(
-                s,
-                "/api/updates/request",
-                Some(json!({"kind":"rollback","request":"Undo last update"})),
-            )
-        }));
+        rows.push(settings::setting_row(
+            &previous,
+            "If the last update isn’t working for you, return to the version before it.",
+            settings::action("undo-update", "Go back", dark, p, |s, _| {
+                request(
+                    s,
+                    "/api/updates/request",
+                    Some(json!({"kind":"rollback","request":"Undo last update"})),
+                )
+            }),
+            p,
+        ));
     }
+    body = body.child(settings::group(rows, p));
     body
 }
-pub fn page(s: &State, dark: bool, p: design::Palette) -> El {
+/// The Model, Features, or Updates page. `cards` lists prepared updates under it; with every
+/// page showing at once, only Updates lists them.
+pub fn page(s: &State, section: usize, cards: bool, dark: bool, p: design::Palette) -> El {
     let mut body = col().w_full().gap(12.0);
-    if !s.services.message.is_empty() {
-        body = body.child(settings::copy(&s.services.message, p).wrap());
-    }
-    if s.settings.section == 5 {
+    if section == 5 {
         body = models(s, dark, p, body);
-    } else if s.settings.section == 6 {
-        body = features(s, p, body);
+    } else if section == 6 {
+        body = features(s, dark, p, body);
     } else {
-        body = updates(s, p, body);
+        body = updates(s, dark, p, body);
     }
-    if s.settings.section >= 6
+    if section >= 6
+        && cards
         && let Some(updates) = s.services.features["updates"].as_array()
     {
         let mut history = false;
@@ -637,7 +687,7 @@ pub fn page(s: &State, dark: bool, p: design::Palette) -> El {
             if update["state"] == "cancelled" && n > 0 {
                 continue;
             }
-            if !current && !history && s.settings.section == 7 {
+            if !current && !history && section == 7 {
                 history = true;
                 body = body.child(
                     text("History")
@@ -678,11 +728,13 @@ pub fn page(s: &State, dark: bool, p: design::Palette) -> El {
             if let Some(error) = update["error"].as_str() {
                 card = card.child(settings::copy(error, p).wrap());
             }
+            let mut buttons = row().gap(8.0);
             if update["state"] == "ready" {
                 let apply = id.clone();
-                card = card.child(settings::button(
+                buttons = buttons.child(settings::action(
                     &format!("apply-{}", label(update, "id", "")),
                     "Apply and restart",
+                    dark,
                     p,
                     move |s, tx| match s.flush(tx) {
                         Ok(()) => request(s, "/api/updates/apply", Some(json!({"id":apply}))),
@@ -694,14 +746,15 @@ pub fn page(s: &State, dark: bool, p: design::Palette) -> El {
                 update["state"].as_str(),
                 Some("preparing" | "building" | "ready" | "needs-attention")
             ) {
-                card = card.child(settings::button(
+                buttons = buttons.child(settings::action(
                     &format!("discard-{}", label(update, "id", "")),
                     "Discard",
+                    dark,
                     p,
                     move |s, _| request(s, "/api/updates/discard", Some(json!({"id":id}))),
                 ));
             }
-            body = body.child(card);
+            body = body.child(card.child(buttons));
         }
     }
     if s.services.busy {

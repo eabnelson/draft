@@ -1,8 +1,9 @@
 export type Feature={id:string;title:string;description:string;updatedAt:string;createdAt?:string;origin:'official'|'personal';state:'active'|'removed';code?:string[];dependsOn?:string[]};
 export type Catalog={schemaVersion:1;appVersion:string;name:string;features:Feature[]};
-export type Model={id:string;name:string;provider:'claude'|'codex';isDefault?:boolean};
-export type Provider={id:'claude'|'codex';name:string;installed:boolean;ready:boolean;path?:string;error?:string;models:Model[]};
-export type AgentSelection={provider:'claude'|'codex';model:string};
+export type ProviderId='claude'|'codex'|'gemini';
+export type Model={id:string;name:string;provider:ProviderId;isDefault?:boolean};
+export type Provider={id:ProviderId;name:string;installed:boolean;ready:boolean;path?:string;error?:string;models:Model[]};
+export type AgentSelection={provider:ProviderId;model:string};
 export type QueuedFeature={id:string;kind:'add'|'remove';request:string;featureId?:string;createdAt:string;selected:boolean};
 export type FeatureResult={requestId:string;featureId:string;outcome:'implemented'|'already_exists'};
 export type UpdateKind='add'|'remove'|'official'|'reset'|'rollback'|'batch';

@@ -44,6 +44,9 @@ pub fn run() {
     updates_page();
     sync_page();
     model_page();
+    settings_search();
+    settings_home();
+    notes_search();
     sidebar_context();
     shortcut_parity();
     durability();
@@ -60,40 +63,48 @@ fn settings_sidebar_toggle() {
             .unwrap_or_else(|| panic!("Missing {key}"))
             .rect
     };
-    for (width, height, zoom, dark, section) in [
-        (1280.0, 820.0, 1.0, false, 0),
-        (780.0, 560.0, 1.0, true, 4),
-        (780.0, 560.0, 1.25, false, 0),
-        (1280.0, 820.0, 1.25, true, 4),
+    for (width, height, zoom, dark) in [
+        (1280.0, 820.0, 1.0, false),
+        (780.0, 560.0, 1.0, true),
+        (780.0, 560.0, 1.25, false),
+        (1280.0, 820.0, 1.25, true),
     ] {
         let mut rt = keyboard::app().headless_runtime((width, height), rune::Env::new(dark, 1.0));
         rt.update(|s, _| {
             s.sidebar = true;
             s.preferences = false;
             s.keyboard.zoom = zoom;
-            s.settings.section = section;
+            s.settings.open(4);
         });
         rt.frame(0.0);
         let selected = rt.state.selected;
         let version = rt.state.active_version();
         click(&mut rt, "settings");
-        assert!(rt.find("settings-sidebar").is_some());
-        let scroll = format!("settings-scroll-{section}");
-        let shown_width = rect(&rt, &scroll)[2];
-        command(&mut rt, 'b', false);
-        assert!(
-            !rt.state.sidebar,
-            "the sidebar command must toggle its state"
-        );
-        assert!(rt.state.preferences, "toggling must stay in Settings");
-        assert_eq!(rt.state.settings.section, section);
         assert!(
             rt.find("settings-sidebar").is_none(),
-            "Toggle Sidebar must remove the Settings navigation sidebar"
+            "Settings has no sidebar; its search leads the page"
         );
         assert!(
-            rect(&rt, &scroll)[2] > shown_width + 150.0,
-            "Settings uses the freed width"
+            rt.find("settings-home").is_some(),
+            "Settings opens on its search, not the last page"
+        );
+        assert!(
+            rt.state.settings.query.focused,
+            "Settings opens ready to type"
+        );
+        for _ in 0..4 {
+            rt.frame(0.5);
+        }
+        let field = rect(&rt, "settings-search-box");
+        // Rects are in window points, after zoom.
+        let page = width;
+        assert!(
+            field[0] >= 80.0 * zoom && field[0] + field[2] <= page - 8.0,
+            "the search bar sits in the top bar, clear of window controls: {field:?}"
+        );
+        assert!(
+            field[1] < 10.0 * zoom && field[2] <= 421.0 * zoom,
+            "the search bar is sentence-wide, at the top: {field:?}"
         );
         assert_eq!(rect(&rt, "settings-header")[0], 0.0);
         assert!(
@@ -105,24 +116,36 @@ fn settings_sidebar_toggle() {
             back[1] >= 0.0 && back[1] + back[3] <= height + 1.0,
             "Back stays inside the window"
         );
-        let grid = rect(
-            &rt,
-            if section == 0 {
-                "appearance-choices"
-            } else {
-                "shortcut-grid"
-            },
-        );
-        assert!(
-            grid[0] >= 0.0 && grid[0] + grid[2] <= width + 1.0,
-            "settings cards fit the expanded page"
-        );
+        // The Browse button itself is clicked in settings_home; here it may be below the fold.
+        rt.update(|s, _| s.settings.view = settings::View::All);
+        rt.frame(0.016);
+        for i in 0..settings::SECTIONS.len() {
+            assert!(
+                rt.find(&format!("settings-all-{i}")).is_some(),
+                "All settings shows page {i}"
+            );
+        }
+        for key in ["appearance-choices", "shortcut-grid"] {
+            let grid = rect(&rt, key);
+            assert!(
+                grid[0] >= 0.0 && grid[0] + grid[2] <= page + 1.0,
+                "{key} fits the page"
+            );
+        }
+        let shown = rect(&rt, "settings-scroll-all")[2];
         command(&mut rt, 'b', false);
         assert!(
-            rt.find("settings-sidebar").is_some(),
-            "the command also reopens Settings navigation"
+            !rt.state.sidebar,
+            "the sidebar command must toggle its state"
         );
-        assert!((rect(&rt, &scroll)[2] - shown_width).abs() < 1.0);
+        assert!(rt.state.preferences, "toggling must stay in Settings");
+        assert!(
+            (rect(&rt, "settings-scroll-all")[2] - shown).abs() < 1.0,
+            "Settings is full width either way"
+        );
+        command(&mut rt, 'b', false);
+        click(&mut rt, "settings-home");
+        assert_eq!(rt.state.settings.view, settings::View::Home);
         command(&mut rt, 'b', false);
         click(&mut rt, "settings-back");
         assert!(!rt.state.preferences);
@@ -136,10 +159,7 @@ fn settings_sidebar_toggle() {
         );
         command(&mut rt, ',', false);
         assert!(rt.state.preferences);
-        assert!(
-            rt.find("settings-sidebar").is_none(),
-            "Settings also opens with its sidebar hidden"
-        );
+        assert!(rt.find("settings-home").is_some());
         command(&mut rt, 'b', false);
         click(&mut rt, "settings-back");
         assert!(
@@ -148,7 +168,235 @@ fn settings_sidebar_toggle() {
         );
     }
     println!(
-        "PASS Settings sidebar hide/reopen, reclaimed width, reachable Back, header clearance, and writing return at narrow/wide sizes and two zoom levels"
+        "PASS Settings opens on its search bar with no sidebar, browses every page, keeps Back reachable and the header clear, and returns to writing at narrow/wide sizes and two zoom levels"
+    );
+}
+
+/// Before you type, Settings shows what you changed lately and what's worth a look.
+fn settings_home() {
+    let mut rt = keyboard::app().headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    rt.window_focus(true);
+    rt.update(|s, _| {
+        s.replies = None;
+        let later = Instant::now() + Duration::from_secs(3600);
+        s.services.next_refresh = Some(later);
+        s.services.next_background = Some(later);
+        s.services.confirmed = true;
+        s.services.busy = false;
+        s.services.message.clear();
+        s.settings.recent.clear();
+        s.services.providers =
+            json!({"providers":[],"selection":{"provider":"claude","model":"sonnet"}});
+        s.settings.issue = None;
+        s.settings.status = serde_json::from_value(json!({"state":"off"})).unwrap();
+        s.preferences = false;
+    });
+    rt.frame(0.016);
+    click(&mut rt, "settings");
+    assert!(
+        rt.find("settings-recent").is_none(),
+        "nothing is recent yet"
+    );
+    assert!(rt.find("settings-suggested").is_some());
+    let source = rt.state.source;
+    click(&mut rt, "source");
+    assert_eq!(
+        rt.state.source, !source,
+        "a suggested switch works in place"
+    );
+    assert_eq!(rt.state.settings.recent, ["markdown-marks"]);
+    rt.frame(0.016);
+    assert!(
+        rt.find("settings-recent").is_some(),
+        "a changed setting shows under Recent"
+    );
+    assert!(
+        !settings::suggested(&rt.state).contains(&"markdown-marks"),
+        "a recent setting isn't suggested twice"
+    );
+    click(&mut rt, "settings-open-shortcuts");
+    assert_eq!(rt.state.settings.view, settings::View::Section);
+    assert_eq!(rt.state.settings.section, 4);
+    assert!(rt.find("shortcut-grid").is_some());
+    assert_eq!(rt.state.settings.recent, ["shortcuts", "markdown-marks"]);
+    click(&mut rt, "settings-home");
+    click(&mut rt, "settings-browse");
+    assert_eq!(rt.state.settings.view, settings::View::All);
+    assert!(
+        rt.find("settings-all-7").is_some(),
+        "Browse shows every page"
+    );
+    click(&mut rt, "settings-home");
+    rt.update(|s, _| {
+        s.settings.status =
+            serde_json::from_value(json!({"state":"error","message":"Zo is unreachable"})).unwrap()
+    });
+    rt.frame(0.016);
+    assert_eq!(
+        settings::suggested(&rt.state).first(),
+        Some(&"sync"),
+        "sync trouble is suggested first"
+    );
+    rt.update(|s, _| s.settings.query = TextEdit::new("dark mode"));
+    rt.frame(0.016);
+    assert!(
+        rt.find("settings-home").is_none(),
+        "typing replaces the start page"
+    );
+    assert!(rt.find("search-results").is_some());
+    println!(
+        "PASS Settings home suggests settings with their own controls, remembers recent ones, opens bigger ones, and puts sync trouble first"
+    );
+}
+
+/// Settings leads with search: a found setting changes in place, a new idea offers to be built.
+fn settings_search() {
+    let mut rt = keyboard::app().headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    rt.window_focus(true);
+    rt.update(|s, _| {
+        s.replies = None;
+        let later = Instant::now() + Duration::from_secs(3600);
+        s.services.next_refresh = Some(later);
+        s.services.next_background = Some(later);
+        s.services.confirmed = true;
+        s.services.busy = false;
+        s.services.message.clear();
+        s.sidebar = true;
+        s.preferences = true;
+        s.settings.open(2);
+        s.services.providers = json!({"providers":[
+            {"id":"claude","name":"Claude Code","ready":true,"installed":true,"models":[{"id":"sonnet","name":"Sonnet","isDefault":true}]},
+            {"id":"codex","name":"Codex","ready":true,"installed":true,"models":[{"id":"gpt","name":"GPT"}]},
+            {"id":"gemini","name":"Gemini","ready":true,"installed":true,"models":[{"id":"gemini-4-neon-low","name":"Gemini 4 Neon (Low)"},{"id":"gemini-4-neon-high","name":"Gemini 4 Neon (High)","isDefault":true}]}
+        ],"selection":{"provider":"claude","model":"sonnet"}});
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    click(&mut rt, "settings-search");
+    assert!(rt.state.settings.query.focused, "clicking focuses search");
+    let ink = design::Palette::new(false).text;
+    assert_eq!(rt.state.caret.color(ink), ink, "search shows its caret");
+    rt.frame(0.51);
+    assert_eq!(
+        rt.state.caret.color(ink).a,
+        0.0,
+        "the search caret blinks off"
+    );
+    rt.frame(0.5);
+    assert_eq!(rt.state.caret.color(ink), ink, "the search caret blinks on");
+    key(&mut rt, Key::Text("hide markdown symbols".into()));
+    rt.frame(0.016);
+    assert!(rt.find("search-results").is_some(), "typing shows results");
+    assert!(
+        rt.find("search-open-0").is_none(),
+        "a found setting isn't a link to its page"
+    );
+    let source = rt.state.source;
+    click(&mut rt, "source");
+    assert_eq!(
+        rt.state.source, !source,
+        "the found setting changes in place"
+    );
+    assert!(
+        rt.state.settings.searching(),
+        "changing it keeps the results open"
+    );
+
+    rt.update(|s, _| {
+        s.settings.query = TextEdit::new("show a word count at the bottom of each draft")
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert!(
+        rt.find("search-hit-0").is_none(),
+        "a new idea isn't passed off as a setting"
+    );
+    assert!(
+        rt.find("search-build-it").is_some(),
+        "a new idea offers to be built"
+    );
+    click(&mut rt, "search-agent-codex");
+    assert_eq!(
+        rt.state.services.providers["selection"]["provider"], "codex",
+        "choosing an agent shows at once"
+    );
+    rt.update(|s, _| s.services.busy = false);
+    click(&mut rt, "search-agent-gemini");
+    assert_eq!(
+        rt.state.services.providers["selection"],
+        json!({"provider":"gemini","model":"gemini-4-neon-high"}),
+        "Gemini builds with its recommended model"
+    );
+    rt.update(|s, _| s.services.busy = false);
+    click(&mut rt, "settings-search");
+    key(&mut rt, Key::Escape);
+    assert!(
+        !rt.state.settings.searching() && rt.state.preferences,
+        "Escape clears the search and stays in Settings"
+    );
+    assert!(
+        rt.find("settings-home").is_some(),
+        "an empty search shows the start page"
+    );
+    println!(
+        "PASS settings search blinks its caret, shows each found setting's own controls, offers new ideas to Claude, Codex, or Gemini, and clears back to the start page"
+    );
+}
+
+/// The drafts sidebar filters by what you type and Escape brings every draft back.
+fn notes_search() {
+    let mut rt = keyboard::app().headless_runtime((1280.0, 820.0), rune::Env::new(false, 1.0));
+    rt.window_focus(true);
+    rt.update(|s, _| {
+        s.sidebar = true;
+        s.preferences = false;
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert!(rt.find("draft-0").is_some());
+    let field = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("notes-search-box"))
+        .unwrap()
+        .rect;
+    assert_eq!(field[3], 28.0, "search is as tall as a tab");
+    click(&mut rt, "notes-search");
+    assert!(
+        rt.state.notes_query.focused,
+        "clicking focuses the drafts search"
+    );
+    let ink = design::Palette::new(false).text;
+    assert_eq!(
+        rt.state.caret.color(ink),
+        ink,
+        "drafts search shows its caret"
+    );
+    rt.frame(0.51);
+    assert_eq!(
+        rt.state.caret.color(ink).a,
+        0.0,
+        "the drafts search caret blinks"
+    );
+    key(&mut rt, Key::Text("zzqxv".into()));
+    rt.frame(0.016);
+    assert!(
+        rt.find("draft-0").is_none(),
+        "drafts without the words are hidden"
+    );
+    assert!(
+        rt.find("notes-search-empty").is_some(),
+        "an empty search says so"
+    );
+    key(&mut rt, Key::Escape);
+    rt.frame(0.016);
+    assert!(
+        rt.state.notes_query.text.is_empty(),
+        "Escape clears the search"
+    );
+    assert!(rt.find("draft-0").is_some(), "every draft comes back");
+    println!(
+        "PASS the drafts sidebar search is tab-height, blinks its caret, filters drafts, says when nothing matches, and clears with Escape"
     );
 }
 
@@ -365,7 +613,7 @@ fn durability() {
         s.follow_theme = false;
         s.source = true;
         s.expanded = true;
-        s.settings.section = 4;
+        s.settings.open(4);
         s.flush(tx).unwrap();
     });
     let after = rt.state.docs[rt.state.selected].versions[0]
@@ -399,7 +647,7 @@ fn feature_caret() {
         s.services.busy = false;
         s.services.message.clear();
         s.preferences = true;
-        s.settings.section = 6;
+        s.settings.open(6);
     });
     rt.frame(0.016);
     rt.frame(0.016);
@@ -1348,7 +1596,8 @@ fn sidebar_context() {
     until(&mut rt, |s| s.docs.iter().all(|d| d.id() != target_id));
     assert_eq!(rt.state.archived, 1);
     click(&mut rt, "settings");
-    click(&mut rt, "settings-section-2");
+    rt.update(|s, _| s.settings.query = TextEdit::new("restore an archived draft"));
+    rt.frame(0.016);
     menu_click(&mut rt, "restore");
     until(&mut rt, |s| s.docs.iter().any(|d| d.id() == target_id));
     assert_eq!(rt.state.archived, 0);
@@ -1519,13 +1768,13 @@ fn popover_placement() {
         let header = rect(&rt, "settings-header");
         assert_eq!(
             [header[0], header[1], header[3]],
-            [writing_header[0], writing_header[1], writing_header[3]],
-            "Settings uses the writing tab's header position and height"
+            [0.0, writing_header[1], writing_header[3]],
+            "Settings spans the window at the writing tab's header height"
         );
         assert!(rt.find("settings-page").is_some());
         assert!(rt.find("editor-menu").is_none(), "Settings is a page");
-        click(&mut rt, "settings-section-3");
-        assert_eq!(rt.state.settings.section, 3);
+        click(&mut rt, "settings-browse");
+        assert!(rt.find("settings-all-3").is_some());
         assert!(rt.find("sync-sign-in").is_some());
         key(&mut rt, Key::Escape);
         assert!(!rt.state.preferences);
@@ -1724,7 +1973,7 @@ fn model_page() {
             "selection":{"provider":"claude","model":"opus"}
         });
         s.preferences = true;
-        s.settings.section = 5;
+        s.settings.open(5);
     });
     rt.frame(0.016);
     rt.frame(0.016);
@@ -1780,7 +2029,7 @@ fn model_page() {
     // A refresh on its way leaves the page usable and still.
     rt.update(|s, _| {
         s.services.refreshing = true;
-        s.settings.section = 6;
+        s.settings.open(6);
     });
     rt.frame(0.016);
     rt.frame(0.016);
@@ -1815,7 +2064,7 @@ fn sync_page() {
             s.settings.busy = false;
             s.settings.status = serde_json::from_value(status).unwrap();
             s.preferences = true;
-            s.settings.section = 3;
+            s.settings.open(3);
         });
         rt.frame(0.016);
         rt.frame(0.016);
@@ -1912,7 +2161,7 @@ fn updates_page() {
         s.services.busy = false;
         s.sidebar = true;
         s.preferences = true;
-        s.settings.section = 7;
+        s.settings.open(7);
         s.services.features = features(json!([applied]));
     });
     rt.frame(0.016);

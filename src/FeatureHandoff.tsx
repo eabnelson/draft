@@ -32,7 +32,7 @@ export function FeatureHandoff({target,onClose,onCreated,onCheck,checking,canChe
     <section className="modal handoff-dialog" role="dialog" aria-modal="true" aria-label="Keep working on this feature" onKeyDown={keyboard}>
       <Button variant="ghost" size="icon-sm" className="modal-close" aria-label="Close feature prompt" onClick={onClose}><X size={17}/></Button>
       <h2>Make it just right.</h2>
-      <p>Paste this prompt into Claude Code or Codex, then tell it what you’d like to change.</p>
+      <p>Paste this prompt into Claude Code, Codex, or Gemini, then tell it what you’d like to change.</p>
       <ol className="handoff-steps"><li>Copy the prompt and give it to your agent.</li><li>Work together until you’re happy with the feature.</li><li>Come back here to check and apply your changes.</li></ol>
       {!handoff&&!error&&<p className="discovery-status" role="status"><LoaderCircle size={15} className="spin"/>Getting your prompt ready…</p>}
       {handoff&&<>

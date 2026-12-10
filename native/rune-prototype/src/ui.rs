@@ -930,9 +930,85 @@ fn date_label(value: &Value) -> String {
         _ => String::new(),
     }
 }
+/// A search field drawn as one of Draft's glass tabs: the same height, corners and material,
+/// with the icon and text centered on one line. Escape clears it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn search_field(
+    s: &State,
+    key: &str,
+    edit: &TextEdit,
+    label: &str,
+    width: f32,
+    dark: bool,
+    p: design::Palette,
+    field: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    let width = width.max(80.0);
+    // Settings opens with its search focused, so Escape on an empty search leaves Settings.
+    let leaves = key == "settings-search";
+    el().key(format!("{key}-box"))
+        .size(width, 28.0)
+        .child(design::tab_surface(&[width], dark))
+        .child(
+            row()
+                .absolute(0.0, 0.0)
+                .size(width, 28.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .child(rune::icon(&design::SEARCH, 13.0).color(p.muted))
+                .child(
+                    text_input(edit, TextStyle::new(12.5, 400.0))
+                        .single_line()
+                        .key(key)
+                        .role("textbox")
+                        .label(label)
+                        .placeholder(label, p.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .color(p.text)
+                        .caret(s.caret.color(p.text), p.text.alpha(0.2))
+                        .on_selection_change(|s: &mut State, _, _| s.caret.restart())
+                        .on_edit(field)
+                        .on_input_key(move |s: &mut State, event, _| {
+                            if event.key != Key::Escape {
+                                return false;
+                            }
+                            if !field(s).text.is_empty() {
+                                *field(s) = TextEdit::default();
+                                return true;
+                            }
+                            if leaves && s.preferences {
+                                field(s).focused = false;
+                                s.preferences = false;
+                                s.context = None;
+                                s.item_menu = None;
+                                s.focus(s.active_version());
+                                return true;
+                            }
+                            false
+                        }),
+                ),
+        )
+}
 fn sidebar(s: &State, dark: bool, width: f32, p: design::Palette) -> El {
     let mut list = col().w_full().px(8.0).gap(4.0);
+    let query = s.notes_query.text.trim();
+    let mut shown = 0;
     for (i, d) in s.docs.iter().enumerate() {
+        if !query.is_empty()
+            && !finder::note_matches(
+                query,
+                &[
+                    d.raw["title"].as_str().unwrap_or_default(),
+                    d.raw["summary"]["text"].as_str().unwrap_or_default(),
+                    &d.versions.last().unwrap().edit.text,
+                ],
+            )
+        {
+            continue;
+        }
+        shown += 1;
         let title = if d.raw["titleSource"] == "sentence" {
             design::title(&d.versions.last().unwrap().edit.text)
         } else {
@@ -1099,12 +1175,33 @@ fn sidebar(s: &State, dark: bool, width: f32, p: design::Palette) -> El {
         }
         list = list.child(design::sidebar_surface(group, dark, selected));
     }
+    if shown == 0 && !query.is_empty() {
+        list = list.child(
+            text(format!("No drafts match “{query}”"))
+                .key("notes-search-empty")
+                .w_full()
+                .wrap()
+                .padding(10.0)
+                .font(TextStyle::new(12.5, 400.0))
+                .color(p.muted),
+        );
+    }
     col()
         .key("sidebar")
         .w(width)
         .h_full()
         .min_h(0.0)
         .child(el().h(40.0).w_full().window_drag())
+        .child(col().w_full().px(8.0).pb(10.0).child(search_field(
+            s,
+            "notes-search",
+            &s.notes_query,
+            "Search drafts",
+            width - 16.0,
+            dark,
+            p,
+            |s| &mut s.notes_query,
+        )))
         .child(session::watch(
             s,
             "sidebar-scroll",
@@ -1158,7 +1255,9 @@ pub(super) fn footer(s: &State, dark: bool, p: design::Palette) -> El {
             s.preferences = !s.preferences;
             s.context = None;
             s.item_menu = None;
-            if !s.preferences {
+            if s.preferences {
+                s.settings.arrive();
+            } else {
                 s.focus(s.active_version());
             }
         });
