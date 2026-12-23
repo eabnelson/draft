@@ -36,7 +36,13 @@ pub fn received(s: &mut State, value: Value) {
     }
     if let Some(changes) = value["changes"].as_array() {
         for change in changes {
-            if let Some(id) = change["id"].as_str() {
+            // A merged save waiting here is newer than a change read before it.
+            if let Some(id) = change["id"].as_str()
+                && s.remote
+                    .pending
+                    .get(id)
+                    .is_none_or(|held| held["seq"].as_u64() < change["seq"].as_u64())
+            {
                 s.remote.pending.insert(id.into(), change.clone());
             }
         }
@@ -140,13 +146,24 @@ pub fn saved(s: &mut State, id: &str, revision: u64, result: Result<Value, Strin
     match result {
         Ok(value) => {
             let seq = value["seq"].as_u64().unwrap_or(s.docs[di].seen);
-            if value["draft"].is_object()
-                && s.docs[di].revision == revision
-                && s.docs[di]
-                    .versions
-                    .iter()
-                    .all(|v| v.edit.preedit().is_none())
-            {
+            let merged = value["draft"].is_object();
+            let current = s.docs[di].revision == revision;
+            let composing = s.docs[di]
+                .versions
+                .iter()
+                .any(|v| v.edit.preedit().is_some());
+            if merged && current && composing {
+                // Replacing the text would end the composition. Show the merged draft when it
+                // finishes. Until then this window hasn't seen it, and its next save says so.
+                if s.remote
+                    .pending
+                    .get(id)
+                    .is_none_or(|held| held["seq"].as_u64() <= Some(seq))
+                {
+                    let change = json!({"id": id, "seq": seq, "draft": value["draft"]});
+                    s.remote.pending.insert(id.into(), change);
+                }
+            } else if merged && current {
                 let drafts = s
                     .docs
                     .iter()
@@ -162,7 +179,7 @@ pub fn saved(s: &mut State, id: &str, revision: u64, result: Result<Value, Strin
             }
             let d = s.docs.iter_mut().find(|d| d.id() == id).unwrap();
             d.saved = d.saved.max(revision.min(d.revision));
-            if !value["draft"].is_object() || d.revision == revision {
+            if !merged || current && !composing {
                 d.seen = seq;
             }
         }
