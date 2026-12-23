@@ -649,6 +649,7 @@ mod settings;
 mod shortcut_help;
 mod spelling;
 mod sync;
+mod sync_orders;
 mod ui;
 mod verify;
 mod writing;

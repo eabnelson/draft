@@ -52,6 +52,7 @@ pub fn run() {
     durability();
     inline_media();
     live_sync();
+    sync_orders::run();
     link_editing();
 }
 

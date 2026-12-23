@@ -10,9 +10,12 @@ export type Library={active:string;drafts:Draft[];archived:number;seq:number};
 export type LibraryChange={id:string;seq:number;draft?:Draft;gone?:'deleted'|'archived'};
 export type Place='live'|'archived';
 // What a version and the draft's details were before sync replaced them, to merge a save that
-// started from them.
+// started from them. Sync can replace a draft several times before the window catches up, so each
+// is kept: a save merges from the first one the window hasn't seen.
 type Pulled={seq:number;meta:string;texts:Map<string,string>};
+const MAX_PULLED=20;
 const metaKey=(d:Draft)=>JSON.stringify({...toRecord(d),versions:d.versions.map(({text:_t,updatedAt:_u,...v})=>v),updatedAt:undefined});
+const baseline=(d:Draft)=>({meta:metaKey(d),texts:new Map(d.versions.map(v=>[v.id,v.text]))});
 type Index={schemaVersion:1;active:string;migratedFrom?:string};
 const MEDIA_TYPES={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif'} as const;
 const CONTENT_TYPES:Record<string,string>={png:'image/png',jpg:'image/jpeg',webp:'image/webp',gif:'image/gif'};
@@ -117,14 +120,19 @@ export class DraftStore {
       let draft=parseDraft(toRecord(input),texts);
       if(await exists(this.package(draft.id,true)))throw Error('This draft is archived. Restore it before editing.');
       if(this.deleted.has(draft.id))throw Error('This draft was deleted.');
-      const pulled=this.pulled.get(draft.id),path=this.package(draft.id);let merged=false;
-      if(pulled&&seen!==undefined&&pulled.seq>seen&&await exists(join(path,'draft.json'))){
+      const path=this.package(draft.id);let merged=false;
+      const unseen=seen===undefined?[]:(this.pulled.get(draft.id)??[]).filter(p=>p.seq>seen),pulled=unseen[0];
+      if(pulled&&await exists(join(path,'draft.json'))){
         const disk=await this.read(path),client=draft;
         const changed=(v:{id:string;text:string})=>pulled.texts.get(v.id)!==v.text;
         draft=mergeDrafts({draft:client,metaChanged:metaKey(client)!==pulled.meta,changed},{draft:disk,metaChanged:metaKey(disk)!==pulled.meta,changed},new Set(pulled.texts.keys()));
         merged=JSON.stringify(draft)!==JSON.stringify(client);
       }
       await this.write(path,draft);
+      // The files now hold this save too. If the window kept typing and turns the merged draft
+      // down, its next save continues from what it just sent.
+      if(pulled)this.pulled.set(draft.id,[{seq:unseen.at(-1)!.seq,...baseline(parseDraft(toRecord(input),texts))}]);
+      else if(seen!==undefined)this.pulled.delete(draft.id);
       return merged?{draft,seq:this.seq}:{seq:this.seq};
     });
   }
@@ -153,7 +161,7 @@ export class DraftStore {
   }
 
   // Changes from sync. Each is noted for the window, which asks for them with changesSince.
-  private seq=0;private changes=new Map<string,number>();private pulled=new Map<string,Pulled>();
+  private seq=0;private changes=new Map<string,number>();private pulled=new Map<string,Pulled[]>();
   private note(id:string){this.changes.set(id,++this.seq);return this.seq;}
   async place(id:string):Promise<Place|null>{
     if(await exists(join(this.package(id),'draft.json')))return 'live';
@@ -165,7 +173,12 @@ export class DraftStore {
   writeExternal(draft:Draft,place:Place):Promise<void>{
     return this.serial(async()=>{
       const path=this.package(draft.id,place==='archived');
-      if(place==='live'&&await exists(join(path,'draft.json'))){const before=await this.read(path);this.pulled.set(draft.id,{seq:this.seq+1,meta:metaKey(before),texts:new Map(before.versions.map(v=>[v.id,v.text]))});}
+      if(place==='live'&&await exists(join(path,'draft.json'))){
+        const pulls=[...this.pulled.get(draft.id)??[],{seq:this.seq+1,...baseline(await this.read(path))}];
+        // Past the limit the oldest baseline is unknown, so merging from it keeps both sides.
+        if(pulls.length>MAX_PULLED)pulls.splice(0,2,{seq:pulls[1].seq,meta:'',texts:new Map()});
+        this.pulled.set(draft.id,pulls);
+      }
       await this.write(path,draft);this.deleted.delete(draft.id);this.note(draft.id);
     });
   }
