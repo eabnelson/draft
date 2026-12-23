@@ -186,6 +186,8 @@ fn settings_home() {
         s.services.busy = false;
         s.services.message.clear();
         s.keyboard.zoom = 1.0;
+        // Settings is reached from the sidebar, which an earlier check may have saved closed.
+        s.sidebar = true;
         s.settings.recent.clear();
         s.services.providers =
             json!({"providers":[],"selection":{"provider":"claude","model":"sonnet"}});
